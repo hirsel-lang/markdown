@@ -1,24 +1,40 @@
 // CommonMark 0.31.2 parser adapted from the original Hirsel std implementation.
 // Block and delimiter algorithms adapted from commonmark.js.
 // Copyright (c) 2014 John MacFarlane. BSD-2-Clause, see NOTICES.md.
+/// A half-open byte range of the parsed source.
 pub type Span: key {
     start: u64,
     end: u64,
 }
 
-pub type Kind = Document | Paragraph | Heading(u64) | BlockQuote | ListBlock(bool, u64, bool) | Item
-    | CodeBlock(String, String) | HtmlBlock(String) | ThematicBreak | Text(String) | SoftBreak
-    | HardBreak | Code(String) | HtmlInline(String) | Emphasis | Strong | Link(String, String)
-    | Image(String, String) | Wikilink(String, String)
+/// A half-open byte range of `Tree.text`.
+pub type Slice: key {
+    start: u64,
+    end: u64,
+}
 
-pub type Node {
+/// What a node is. Content is a `Slice` of `Tree.text`: a code block's literal and info
+/// string, an HTML block, text, a code span, inline HTML, and a link's or image's
+/// destination and title. `Heading` holds its level and the source span of its section,
+/// from the heading to the next heading of the same or a higher rank. `ListBlock` holds
+/// ordered, start and tight. `Wikilink` holds the source spans of its target and of its
+/// label, which is the target when no label is written, and has the label as a text child.
+pub type Kind: key = Document | Paragraph | Heading(u64, Span) | BlockQuote | ListBlock(bool, u64,
+    bool) | Item | CodeBlock(Slice, Slice) | HtmlBlock(Slice) | ThematicBreak | Text(Slice)
+    | SoftBreak | HardBreak | Code(Slice) | HtmlInline(Slice) | Emphasis | Strong | Link(Slice,
+    Slice) | Image(Slice, Slice) | Wikilink(Span, Span)
+
+pub type Node: key {
     kind: Kind,
     span: Span,
-    section: Option[Span],
-    target: Option[Span],
-    label: Option[Span],
     first: u64,
     next: u64,
+}
+
+/// A parsed document: the nodes in document order, and the text their slices index.
+pub type Tree {
+    nodes: List[Node],
+    text: String,
 }
 
 pub type ParseBudget: key {
@@ -31,13 +47,17 @@ pub type Dialect: key = CommonMark | Wiki
 
 pub type ParseLimit: key = SourceBytes | WorkItems | Nesting
 
-type SourceRow {
-    primary: SourceSpan,
-    target: SourceSpan,
-    label: SourceSpan,
-}
+// Leaf content is at most four times the source, and its offsets are stored in 32 bits.
+const MAX_SOURCE: u64 = 0x40000000
 
 const MAX_NESTING: u64 = 128
+
+// A block that has no source extent yet.
+const ABSENT: u64 = 0xffffffff
+
+// Text ranges at or above this are offsets into the decoded buffer, which is appended to
+// the leaf content when the tree is built.
+const EXTRA: u64 = 0x4000000000000000
 
 type ParseState {
     work: u64,
@@ -52,69 +72,74 @@ fn admit(mut budget: ParseState, count: u64) -> Result[(), ParseLimit] {
     Ok(())
 }
 
-fn admit_nesting(budget: ParseState, count: u64) -> Result[(), ParseLimit] {
-    if count > budget.nesting {
-        return Error(Nesting)
-    }
-    Ok(())
-}
-
-// Parent chains are iterative: no host recursion precedes admission.
-fn child_depth(budget: ParseState, nodes: List[Entry], parent: u64) -> Result[(), ParseLimit] {
-    let mut remaining = budget.nesting
-    if remaining == 0 {
-        return Error(Nesting)
-    }
-    remaining -= 1
-    let mut id = parent
-    while true {
-        if remaining == 0 {
-            return Error(Nesting)
-        }
-        remaining -= 1
-        if id == 0 {
-            return Ok(())
-        }
-        id = nodes[id].parent
-    }
-    Ok(())
-}
-
-// Arena links use zero as null. The document itself is slot zero.
-type Entry {
+// Arena links use zero as null. The document itself is slot zero. Blocks are appended in
+// document order and never move.
+type Block {
     kind: u8,
-    value: String,
-    info: String,
-    title: String,
-    number: u64,
+    open: bool,
     flag: bool,
     tight: bool,
-    parent: u64,
-    first: u64,
-    last: u64,
-    next: u64,
-    prev: u64,
-    open: bool,
-    indent: u64,
-    padding: u64,
     marker: u8,
-    fence: u64,
     html: u8,
-    start_line: u64,
-    end_line: u64,
+    // The info string is in the decoded bytes, not the leaf content.
+    decoded: bool,
+    number: u32,
+    parent: u32,
+    first: u32,
+    last: u32,
+    next: u32,
+    depth: u32,
+    indent: u32,
+    padding: u32,
+    fence: u32,
+    start_line: u32,
+    end_line: u32,
+    // Source extent of the block and, once they finish, its descendants.
+    start: u32,
+    end: u32,
+    // Leaf content in `text`, and its lines in `segs`.
+    a: u32,
+    b: u32,
+    seg: u32,
+    segs: u32,
+    // Fenced code info string.
+    ia: u32,
+    ib: u32,
+}
+
+// One line of leaf content: `pad` spaces from a partly used tab, then the source bytes
+// from `src`, then a line feed standing for the terminator that ends at `term`.
+type Seg {
+    at: u32,
+    src: u32,
+    pad: u32,
+    term: u32,
+}
+
+// Offsets are stored in 32 bits: `parse` refuses a source of MAX_SOURCE bytes or more.
+fn wide(x: u32) -> u64 {
+    int.widen(x)
+}
+
+fn thin(x: u64) -> u32 {
+    int.narrow(x)
 }
 
 type Reference {
-    destination: String,
-    title: String,
+    da: u64,
+    db: u64,
+    ta: u64,
+    tb: u64,
 }
 
 type Parser {
-    sources: List[EntrySource],
-    maps: List[LineMap],
-    nodes: List[Entry],
+    blocks: List[Block],
+    segs: List[Seg],
+    text: Bytes,
+    extra: Bytes,
     tip: u64,
-    line: String,
+    ls: u64,
+    term: u64,
     offset: u64,
     column: u64,
     nonspace: u64,
@@ -127,30 +152,27 @@ type Parser {
     closed: bool,
     line_number: u64,
     refs: Map[String, Reference],
-    dialect: Dialect,
+    has_refs: bool,
+    label: String,
 }
 
-fn entry(tag: u8) -> Entry {
-    Entry(kind: tag, value: "", info: "", title: "", number: 0, flag: false, tight: true, parent: 0,
-        first: 0, last: 0, next: 0, prev: 0, open: true, indent: 0, padding: 0, marker: 0, fence: 0,
-        html: 0, start_line: 0, end_line: 0)
+fn block(tag: u8) -> Block {
+    Block(kind: tag, open: true, flag: false, tight: true, marker: 0, html: 0, decoded: false,
+        number: 0, parent: 0, first: 0, last: 0, next: 0, depth: 1, indent: 0, padding: 0, fence: 0,
+        start_line: 0, end_line: 0, start: thin(ABSENT), end: 0, a: 0, b: 0, seg: 0, segs: 0, ia: 0,
+        ib: 0)
 }
 
-fn byte(s: String, at: u64) -> u8 {
-    let data = string.as_bytes(s)
-    if at < list.len(data) {
-        data[at]
+fn byte(s: Bytes, at: u64) -> u8 {
+    if at < list.len(s) {
+        s[at]
     } else {
         0
     }
 }
 
-fn size(s: String) -> u64 {
-    string.byte_len(s)
-}
-
-fn piece(s: String, a: u64, b: u64) -> String {
-    string.from(string.slice(s, a, b))
+fn size(s: Bytes) -> u64 {
+    list.len(s)
 }
 
 fn space(c: u8) -> bool {
@@ -161,13 +183,11 @@ fn whitespace(c: u8) -> bool {
     c == 32 || c >= 9 && c <= 13
 }
 
-fn member(set: String, value: u8) -> bool {
-    let mut i: u64 = 0
-    while i < size(set) {
-        if byte(set, i) == value {
+fn member(set: Bytes, value: u8) -> bool {
+    for c in set {
+        if c == value {
             return true
         }
-        i += 1
     }
     false
 }
@@ -176,25 +196,88 @@ fn punctuation(c: u8) -> bool {
     c >= 33 && c <= 126 && !alpha_numeric(c)
 }
 
-fn trim(s: String) -> String {
-    let mut a: u64 = 0
-    let mut b = size(s)
-    while a < b && (space(byte(s, a)) || byte(s, a) == 10 || byte(s, a) == 13) {
-        a += 1
-    }
-    while b > a && (space(byte(s, b - 1)) || byte(s, b - 1) == 10 || byte(s, b - 1) == 13) {
-        b -= 1
-    }
-    piece(s, a, b)
+fn alpha_numeric(b: u8) -> bool {
+    int.is_ascii_alpha(b) || int.is_ascii_digit(b)
 }
 
-fn starts(s: String, at: u64, prefix: String) -> bool {
-    list.starts_with_at(string.as_bytes(s), at, string.as_bytes(prefix))
+fn small(c: u8) -> u8 {
+    if c >= b'A' && c <= b'Z' {
+        c + 32u8
+    } else {
+        c
+    }
 }
 
-fn run(s: String, at: u64, c: u8) -> u64 {
+fn trimmable(c: u8) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 13
+}
+
+// `s[a .. b]` without its leading and trailing spaces, tabs and line ends.
+fn trim_range(s: Bytes, a: u64, b: u64) -> (u64, u64) {
+    let mut lo = a
+    let mut hi = b
+    while lo < hi && trimmable(s[lo]) {
+        lo += 1
+    }
+    while hi > lo && trimmable(s[hi - 1]) {
+        hi -= 1
+    }
+    (lo, hi)
+}
+
+// Nothing but spaces, tabs and line ends from `at`.
+fn blank_from(s: Bytes, at: u64) -> bool {
+    let mut i = at
+    while i < size(s) {
+        if !trimmable(s[i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn starts(s: Bytes, at: u64, prefix: Bytes) -> bool {
+    list.starts_with_at(s, at, prefix)
+}
+
+fn find_bytes(s: Bytes, from: u64, pat: Bytes) -> Option[u64] {
+    let n = size(s)
+    let m = size(pat)
+    let mut i = from
+    while i + m <= n {
+        let Some(hit) = list.find_byte(s, i, n, pat[0]) else {
+            return None
+        }
+        if list.starts_with_at(s, hit, pat) {
+            return Some(hit)
+        }
+        i = hit + 1
+    }
+    None
+}
+
+fn contains(s: Bytes, pat: Bytes) -> bool {
+    find_bytes(s, 0, pat) != None
+}
+
+// `pat` is lower case.
+fn starts_lower(s: Bytes, at: u64, pat: Bytes) -> bool {
+    let m = size(pat)
+    if at + m > size(s) {
+        return false
+    }
+    for k in 0u64 .. m {
+        if small(s[at + k]) != pat[k] {
+            return false
+        }
+    }
+    true
+}
+
+fn run(s: Bytes, at: u64, c: u8) -> u64 {
     let mut end = at
-    while end < size(s) && byte(s, end) == c {
+    while end < size(s) && s[end] == c {
         end += 1
     }
     end - at
@@ -202,62 +285,59 @@ fn run(s: String, at: u64, c: u8) -> u64 {
 
 fn new_child(mut budget: ParseState, mut p: Parser, parent: u64, tag: u8) -> Result[u64,
     ParseLimit] {
-    child_depth(budget, p.nodes, parent)?
-    admit(mut budget, 1)?
-    let id = list.len(p.nodes)
-    let mut node = entry(tag)
-    // Each parser entry owns its parallel source row and normalized byte map.
-    admit(mut budget, 2)?
-    list.push(mut p.sources, empty_source())
-    node.parent = parent
-    node.prev = p.nodes[parent].last
-    list.push(mut p.nodes, take node)
-    let last = p.nodes[parent].last
-    if last != 0 {
-        p.nodes[last].next = id
-    } else {
-        p.nodes[parent].first = id
+    let depth = wide(p.blocks[parent].depth) + 1
+    if depth > budget.nesting {
+        return Error(Nesting)
     }
-    p.nodes[parent].last = id
+    admit(mut budget, 1)?
+    let id = list.len(p.blocks)
+    let mut node = block(tag)
+    node.parent = thin(parent)
+    node.depth = thin(depth)
+    node.a = thin(list.len(p.text))
+    node.b = node.a
+    node.seg = thin(list.len(p.segs))
+    list.push(mut p.blocks, node)
+    let last = wide(p.blocks[parent].last)
+    if last != 0 {
+        p.blocks[last].next = thin(id)
+    } else {
+        p.blocks[parent].first = thin(id)
+    }
+    p.blocks[parent].last = thin(id)
     Ok(id)
 }
 
-fn unlink(mut p: Parser, id: u64) -> () {
-    let parent = p.nodes[id].parent
-    let prev = p.nodes[id].prev
-    let next = p.nodes[id].next
-    if prev != 0 {
-        p.nodes[prev].next = next
+fn include(mut p: Parser, id: u64, start: u64, end: u64) {
+    if wide(p.blocks[id].start) == ABSENT {
+        p.blocks[id].start = thin(start)
+        p.blocks[id].end = thin(end)
     } else {
-        p.nodes[parent].first = next
+        if start < wide(p.blocks[id].start) {
+            p.blocks[id].start = thin(start)
+        }
+        if end > wide(p.blocks[id].end) {
+            p.blocks[id].end = thin(end)
+        }
     }
-    if next != 0 {
-        p.nodes[next].prev = prev
-    } else {
-        p.nodes[parent].last = prev
-    }
-    p.nodes[id].prev = 0
-    p.nodes[id].next = 0
 }
 
-fn move_child(mut p: Parser, id: u64, parent: u64) -> () {
-    unlink(mut p, id)
-    let last = p.nodes[parent].last
-    p.nodes[id].parent = parent
-    p.nodes[id].prev = last
-    if last != 0 {
-        p.nodes[last].next = id
-    } else {
-        p.nodes[parent].first = id
+// A block's extent reaches its ancestors when it finishes, or before it is replaced.
+fn hand_up(mut p: Parser, id: u64) {
+    let start = wide(p.blocks[id].start)
+    if id != 0 && start != ABSENT {
+        let parent = wide(p.blocks[id].parent)
+        let end = wide(p.blocks[id].end)
+        include(mut p, parent, start, end)
     }
-    p.nodes[parent].last = id
 }
 
-fn find_nonspace(mut p: Parser) -> () {
+fn find_nonspace(mut p: Parser, line: Bytes) -> () {
     let mut at = p.offset
     let mut col = p.column
-    while at < size(p.line) && space(byte(p.line, at)) {
-        col += if byte(p.line, at) == 9 {
+    let n = size(line)
+    while at < n && space(line[at]) {
+        col += if line[at] == 9 {
             4 - col % 4
         } else {
             1
@@ -267,13 +347,14 @@ fn find_nonspace(mut p: Parser) -> () {
     p.nonspace = at
     p.nonspace_column = col
     p.indent = col - p.column
-    p.blank = at == size(p.line)
+    p.blank = at == n
 }
 
-fn advance(mut p: Parser, count: u64, columns: bool) -> () {
+fn advance(mut p: Parser, line: Bytes, count: u64, columns: bool) -> () {
     let mut left = count
-    while left > 0 && p.offset < size(p.line) {
-        if byte(p.line, p.offset) == 9 {
+    let n = size(line)
+    while left > 0 && p.offset < n {
+        if line[p.offset] == 9 {
             let width: u64 = 4 - p.column % 4
             let used = if columns && width > left {
                 left
@@ -305,31 +386,40 @@ fn advance_nonspace(mut p: Parser) -> () {
     p.partial = false
 }
 
-fn add_line(mut budget: ParseState, mut p: Parser) -> Result[(), ParseLimit] {
+fn add_line(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(), ParseLimit] {
     let tip = p.tip
+    admit(mut budget, 1)?
+    let mut pad: u64 = 0
     if p.partial {
-        let padding = 4 - p.column % 4
-        let range = p.maps[p.line_number - 1].runs[p.offset]
-        admit(mut budget, padding)?
-        for _ in 0u64 .. padding {
-            string.push_char(mut p.nodes[tip].value, ' ')
-            list.push(mut p.sources[tip].runs, range)
-        }
+        pad = 4 - p.column % 4
         p.offset += 1
     }
-    let content_start = p.offset
-    let content_end = size(p.line)
-    append_content(mut budget, mut p, tip, content_start, content_end)?
-    let range = p.maps[p.line_number - 1].terminator
-    // A synthetic final LF is discarded before inline parsing.
-    if range.tag == 0 {
-        admit(mut budget, 1)?
-        list.push(mut p.sources[tip].runs, range)
+    let at = list.len(p.text)
+    for _ in 0u64 .. pad {
+        list.push(mut p.text, 32u8)
     }
-    string.push(mut p.nodes[tip].value, string.slice(p.line, p.offset, size(p.line)))
-    string.push(mut p.nodes[tip].value, "\n")
-    extend_blocks(mut p, tip)
+    list.append(mut p.text, list.slice(line, p.offset, size(line)))
+    list.push(mut p.text, 10u8)
+    list.push(mut p.segs, Seg(at: thin(at), src: thin(p.ls + p.offset), pad: thin(pad), term: thin(
+        p.term)))
+    p.blocks[tip].segs += 1
+    p.blocks[tip].b = thin(list.len(p.text))
+    extend_blocks(mut p, line, tip)
     Ok(())
+}
+
+fn extend_blocks(mut p: Parser, line: Bytes, id: u64) -> () {
+    let tag = p.blocks[id].kind
+    if p.blank && tag != 6 && tag != 7 {
+        return
+    }
+    let mut last = size(line)
+    if tag != 6 && tag != 7 {
+        while last > 0 && space(line[last - 1]) {
+            last -= 1
+        }
+    }
+    include(mut p, id, p.ls + last, p.ls + last)
 }
 
 fn can_contain(tag: u8, child: u8) -> bool {
@@ -340,86 +430,146 @@ fn can_contain(tag: u8, child: u8) -> bool {
     }
 }
 
+// The source position where content byte `t` of the lines `segs[lo .. hi]` starts.
+fn seg_of(segs: List[Seg], lo: u64, hi: u64, t: u64) -> u64 {
+    let mut l = lo
+    let mut h = hi
+    while h - l > 1 {
+        let m = l + (h - l) / 2
+        if wide(segs[m].at) <= t {
+            l = m
+        } else {
+            h = m
+        }
+    }
+    l
+}
+
+fn src_start(segs: List[Seg], lo: u64, hi: u64, t: u64) -> u64 {
+    let g = segs[seg_of(segs, lo, hi, t)]
+    let off = t - wide(g.at)
+    if off < wide(g.pad) {
+        wide(g.src) - 1
+    } else {
+        wide(g.src) + off - wide(g.pad)
+    }
+}
+
+// `c` is content byte `t`.
+fn src_end(segs: List[Seg], lo: u64, hi: u64, t: u64, c: u8) -> u64 {
+    let g = segs[seg_of(segs, lo, hi, t)]
+    let off = t - wide(g.at)
+    if off < wide(g.pad) {
+        wide(g.src)
+    } else if c == 10 {
+        wide(g.term)
+    } else {
+        wide(g.src) + off - wide(g.pad) + 1
+    }
+}
+
 fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Result[(), ParseLimit] {
-    if p.nodes[id].kind == 1 {
+    if p.blocks[id].kind == 1 {
         // Keep definition-only paragraphs until lists have measured blank gaps,
         // as commonmark.js lib/blocks.js:277-299 does before document finalization.
         let _ = remove_references(mut budget, mut p, id)?
     }
-    p.nodes[id].open = false
-    p.nodes[id].end_line = line
-    if p.nodes[id].kind == 6 {
-        if p.nodes[id].fence != 0 {
-            let (decoded, literal) = fence_parts(p.nodes[id].value)
-            p.nodes[id].info = take decoded
-            p.nodes[id].value = take literal
+    p.blocks[id].open = false
+    p.blocks[id].end_line = thin(line)
+    if p.blocks[id].kind == 6 {
+        let a = wide(p.blocks[id].a)
+        let b = wide(p.blocks[id].b)
+        if wide(p.blocks[id].fence) != 0 {
+            match list.find_byte(p.text, a, b, 10) {
+                Some(newline) => {
+                    let (lo, hi) = trim_range(p.text, a, newline)
+                    let (ia, ib) = unescape(list.slice(p.text, 0, hi), 0, lo, mut p.extra, true)
+                    let decoded = ia >= EXTRA
+                    p.blocks[id].decoded = decoded
+                    p.blocks[id].ia = thin(if decoded {
+                        ia - EXTRA
+                    } else {
+                        ia
+                    })
+                    p.blocks[id].ib = thin(if decoded {
+                        ib - EXTRA
+                    } else {
+                        ib
+                    })
+                    p.blocks[id].a = thin(newline + 1)
+                },
+                None => {
+                    p.blocks[id].a = thin(b)
+                },
+            }
         } else {
-            let value = string.from(p.nodes[id].value)
-            let mut end = size(value)
+            let mut end = b
             let mut blank_lines: u64 = 0
-            while end > 0 {
+            while end > a {
                 let mut start = end - 1
-                while start > 0 && byte(value, start - 1) != 10 {
+                while start > a && p.text[start - 1] != 10 {
                     start -= 1
                 }
-                if size(trim(piece(value, start, end))) != 0 {
+                let (lo, hi) = trim_range(p.text, start, end)
+                if lo != hi {
                     break
                 }
                 end = start
                 blank_lines += 1
             }
-            let literal = piece(value, 0, end)
-            let end_content = if end > 0 && byte(value, end - 1) == 10 {
-                end - 1
-            } else {
-                end
+            if end > a {
+                let kept = wide(p.blocks[id].seg) + wide(p.blocks[id].segs) - blank_lines - 1
+                let g = p.segs[kept]
+                let source_end = wide(g.src) + (end - 1 - wide(g.at) - wide(g.pad))
+                hand_up(mut p, id)
+                p.blocks[id].end = thin(source_end)
             }
-            let extent = mapped_origin(p.sources[id].runs, 0, end_content)
-            p.sources[id].row.primary.end = extent.end
-            p.nodes[id].value = literal
-            p.nodes[id].end_line -= blank_lines
+            p.blocks[id].b = thin(end)
+            p.blocks[id].end_line -= thin(blank_lines)
         }
     }
-    if p.nodes[id].kind == 4 {
-        let mut item = p.nodes[id].first
+    if p.blocks[id].kind == 4 {
+        let mut item = wide(p.blocks[id].first)
         let mut tight = true
         while item != 0 {
-            let next = p.nodes[item].next
-            if next != 0 && p.nodes[item].end_line + 1 < p.nodes[next].start_line {
+            let next = wide(p.blocks[item].next)
+            if next != 0 && wide(p.blocks[item].end_line) + 1 < wide(p.blocks[next].start_line) {
                 tight = false
             }
-            let mut child = p.nodes[item].first
+            let mut child = wide(p.blocks[item].first)
             while child != 0 {
-                let following = p.nodes[child].next
-                if following != 0 && p.nodes[child].end_line + 1 < p.nodes[following].start_line {
+                let following = wide(p.blocks[child].next)
+                if following != 0 && wide(p.blocks[child].end_line) + 1 < wide(
+                    p.blocks[following].start_line) {
                     tight = false
                 }
                 child = following
             }
             item = next
         }
-        p.nodes[id].tight = tight
-        let last = p.nodes[id].last
+        p.blocks[id].tight = tight
+        let last = wide(p.blocks[id].last)
         if last != 0 {
-            p.nodes[id].end_line = p.nodes[last].end_line
+            p.blocks[id].end_line = thin(wide(p.blocks[last].end_line))
         }
     }
-    if p.nodes[id].kind == 5 {
-        let last = p.nodes[id].last
-        p.nodes[id].end_line = if last == 0 {
-            p.nodes[id].start_line
+    if p.blocks[id].kind == 5 {
+        let last = wide(p.blocks[id].last)
+        p.blocks[id].end_line = if last == 0 {
+            p.blocks[id].start_line
         } else {
-            p.nodes[last].end_line
+            p.blocks[last].end_line
         }
     }
-    p.tip = p.nodes[id].parent
+    hand_up(mut p, id)
+    p.tip = wide(p.blocks[id].parent)
     Ok(())
 }
 
 fn close_unmatched(mut budget: ParseState, mut p: Parser) -> Result[(), ParseLimit] {
     if !p.closed {
         while p.oldtip != p.matched {
-            let parent = p.nodes[p.oldtip].parent
+            let parent = wide(p.blocks[p.oldtip].parent)
             let close_id = p.oldtip
             let close_line = p.line_number - 1
             finish_at(mut budget, close_id, close_line, mut p)?
@@ -430,39 +580,42 @@ fn close_unmatched(mut budget: ParseState, mut p: Parser) -> Result[(), ParseLim
     Ok(())
 }
 
-fn add_block(mut budget: ParseState, mut p: Parser, tag: u8) -> Result[u64, ParseLimit] {
-    while !can_contain(p.nodes[p.tip].kind, tag) {
+fn add_block(mut budget: ParseState, mut p: Parser, line: Bytes, tag: u8) -> Result[u64,
+    ParseLimit] {
+    while !can_contain(p.blocks[p.tip].kind, tag) {
         let close_id = p.tip
         let close_line = p.line_number - 1
         finish_at(mut budget, close_id, close_line, mut p)?
     }
     let tip = p.tip
     let id = new_child(mut budget, mut p, tip, tag)?
-    p.nodes[id].start_line = p.line_number
-    let (_, end) = trim_bounds(p.line)
-    let extent = mapped_origin(p.maps[p.line_number - 1].runs, p.nonspace, end)
-    include_extent(mut p, id, extent)
+    p.blocks[id].start_line = thin(p.line_number)
+    let mut end = size(line)
+    while end > p.nonspace && space(line[end - 1]) {
+        end -= 1
+    }
+    include(mut p, id, p.ls + p.nonspace, p.ls + end)
     p.tip = id
     Ok(id)
 }
 
 // HTML tag scanner implements commonmark.js common.js tag/attribute grammar.
-fn html_tag_end(s: String, at: u64, mut missing: Inline[bool, 4]) -> u64 {
+fn html_tag_end(s: Bytes, at: u64, mut missing: Inline[bool, 4]) -> u64 {
     if byte(s, at) != 60 {
         return at
     }
     let mut i = at + 1
-    if starts(s, at, "<!-->") {
+    if starts(s, at, string.as_bytes("<!-->")) {
         return at + 5
     }
-    if starts(s, at, "<!--->") {
+    if starts(s, at, string.as_bytes("<!--->")) {
         return at + 6
     }
-    let mode: u64 = if starts(s, at, "<!--") {
+    let mode: u64 = if starts(s, at, string.as_bytes("<!--")) {
         0
-    } else if starts(s, at, "<?") {
+    } else if starts(s, at, string.as_bytes("<?")) {
         1
-    } else if starts(s, at, "<![CDATA[") {
+    } else if starts(s, at, string.as_bytes("<![CDATA[")) {
         2
     } else if byte(s, i) == 33 && int.is_ascii_alpha(byte(s, i + 1)) {
         3
@@ -474,12 +627,12 @@ fn html_tag_end(s: String, at: u64, mut missing: Inline[bool, 4]) -> u64 {
             return at
         }
         let close = match mode {
-            0 => "-->",
-            1 => "?>",
-            2 => "]]>",
-            _ => ">",
+            0 => string.as_bytes("-->"),
+            1 => string.as_bytes("?>"),
+            2 => string.as_bytes("]]>"),
+            _ => string.as_bytes(">"),
         }
-        if let Some(pos) = string.find(s, i, close) {
+        if let Some(pos) = find_bytes(s, i, close) {
             return pos + size(close)
         }
         // A failed search proves the rest of this input contains no closer.
@@ -505,7 +658,7 @@ fn html_tag_end(s: String, at: u64, mut missing: Inline[bool, 4]) -> u64 {
         if byte(s, i) == 62 {
             return i + 1
         }
-        if !closing && starts(s, i, "/>") {
+        if !closing && starts(s, i, string.as_bytes("/>")) {
             return i + 2
         }
         if closing || prior_offset == i {
@@ -516,7 +669,8 @@ fn html_tag_end(s: String, at: u64, mut missing: Inline[bool, 4]) -> u64 {
             return at
         }
         i += 1
-        while alpha_numeric(byte(s, i)) || member("_:.-", byte(s, i)) && i < size(s) {
+        while alpha_numeric(byte(s, i)) || member(string.as_bytes("_:.-"), byte(s, i)) && i < size(
+            s) {
             i += 1
         }
         let after_name = i
@@ -531,7 +685,7 @@ fn html_tag_end(s: String, at: u64, mut missing: Inline[bool, 4]) -> u64 {
             let quote = byte(s, i)
             if quote == 34 || quote == 39 {
                 i += 1
-                while i < size(s) && byte(s, i) != quote {
+                while i < size(s) && s[i] != quote {
                     i += 1
                 }
                 if i == size(s) {
@@ -540,7 +694,8 @@ fn html_tag_end(s: String, at: u64, mut missing: Inline[bool, 4]) -> u64 {
                 i += 1
             } else {
                 let start = i
-                while i < size(s) && !whitespace(byte(s, i)) && !member("\"'=<>`", byte(s, i)) {
+                while i < size(s) && !whitespace(s[i]) && !member(string.as_bytes("\"'=<>`"),
+                    s[i]) {
                     i += 1
                 }
                 if i == start {
@@ -554,11 +709,31 @@ fn html_tag_end(s: String, at: u64, mut missing: Inline[bool, 4]) -> u64 {
     at
 }
 
-fn html_block_type(s: String, paragraph: bool) -> u8 {
+// `s[a .. b]`, lower-cased, is one of the names in `words`, each of which ends in `|`.
+fn tag_in(s: Bytes, a: u64, b: u64, words: Bytes) -> bool {
+    let n = size(words)
+    let mut at: u64 = 0
+    while at < n {
+        let mut k: u64 = 0
+        let mut same = true
+        while words[at + k] != b'|' {
+            if same && (a + k >= b || small(s[a + k]) != words[at + k]) {
+                same = false
+            }
+            k += 1
+        }
+        if same && a + k == b {
+            return true
+        }
+        at += k + 1
+    }
+    false
+}
+
+fn html_block_type(s: Bytes, paragraph: bool) -> u8 {
     if byte(s, 0) != 60 {
         return 0
     }
-    let lower = lower_ascii(s)
     let mut end: u64 = if byte(s, 1) == 47 {
         2
     } else {
@@ -568,88 +743,90 @@ fn html_block_type(s: String, paragraph: bool) -> u8 {
     while alpha_numeric(byte(s, end)) {
         end += 1
     }
-    let tag = piece(lower, begin, end)
     let delim = byte(s, end)
-    if begin == 1 && (delim == 0 || delim == 62 || whitespace(delim)) && (tag == "script" || tag ==
-        "pre" || tag == "style" || tag == "textarea") {
+    if begin == 1 && (delim == 0 || delim == 62 || whitespace(delim)) && tag_in(s, begin, end,
+        string.as_bytes("script|pre|style|textarea|")) {
         return 1
     }
-    if starts(s, 0, "<!--") {
+    if starts(s, 0, string.as_bytes("<!--")) {
         return 2
     }
-    if starts(s, 0, "<?") {
+    if starts(s, 0, string.as_bytes("<?")) {
         return 3
     }
-    if starts(s, 0, "<!") && int.is_ascii_alpha(byte(s, 2)) {
+    if starts(s, 0, string.as_bytes("<!")) && int.is_ascii_alpha(byte(s, 2)) {
         return 4
     }
-    if starts(s, 0, "<![CDATA[") {
+    if starts(s, 0, string.as_bytes("<![CDATA[")) {
         return 5
     }
-    if (delim == 0 || delim == 62 || whitespace(delim) || starts(s, end, "/>")) && tag != "" {
-        let mut padded = string.from("|")
-        string.push(mut padded, tag)
-        string.push(mut padded, "|")
-        if contains(
-            "|address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|search|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul|",
-            padded) {
-            return 6
-        }
+    if (delim == 0 || delim == 62 || whitespace(delim) || starts(s, end, string.as_bytes("/>"))) &&
+        end > begin && tag_in(s, begin, end, string.as_bytes(
+        "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|search|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul|")) {
+        return 6
     }
     if !paragraph {
         let mut missing: Inline[bool, 4] =[false; 4]
         let n = html_tag_end(s, 0, mut missing)
-        if n > 0 && size(trim(piece(s, n, size(s)))) == 0 {
+        if n > 0 && blank_from(s, n) {
             return 7
         }
     }
     0
 }
 
-// std@1 releases up to 0.4.2 have no public string.contains.
-fn contains(s: String, pat: String) -> bool {
-    string.find(s, 0, pat) != None
+// `pat` is lower case and starts with `<`.
+fn contains_lower(s: Bytes, pat: Bytes) -> bool {
+    let n = size(s)
+    let mut i: u64 = 0
+    while i < n {
+        let Some(hit) = list.find_byte(s, i, n, b'<') else {
+            return false
+        }
+        if starts_lower(s, hit, pat) {
+            return true
+        }
+        i = hit + 1
+    }
+    false
 }
 
-fn html_closed(s: String, tag: u8) -> bool {
+fn html_closed(s: Bytes, tag: u8) -> bool {
     if tag == 1 {
-        let lower = lower_ascii(s)
-        contains(lower, "</script>") || contains(lower, "</pre>") || contains(lower, "</style>") ||
-            contains(lower, "</textarea>")
+        contains_lower(s, string.as_bytes("</script>")) || contains_lower(s, string.as_bytes(
+            "</pre>")) || contains_lower(s, string.as_bytes("</style>")) || contains_lower(s,
+            string.as_bytes("</textarea>"))
     } else if tag == 2 {
-        contains(s, "-->")
+        contains(s, string.as_bytes("-->"))
     } else if tag == 3 {
-        contains(s, "?>")
+        contains(s, string.as_bytes("?>"))
     } else if tag == 4 {
-        contains(s, ">")
+        contains(s, string.as_bytes(">"))
     } else if tag == 5 {
-        contains(s, "]]>")
+        contains(s, string.as_bytes("]]>"))
     } else {
         false
     }
 }
 
-fn thematic(s: String) -> bool {
+fn thematic(s: Bytes) -> bool {
     let c = byte(s, 0)
     if c != 42 && c != 95 && c != 45 {
         return false
     }
     let mut count: u64 = 0
-    let mut i: u64 = 0
-    while i < size(s) {
-        let b = byte(s, i)
+    for b in s {
         if b == c {
             count += 1
         } else if !space(b) {
             return false
         }
-        i += 1
     }
     count >= 3
 }
 
 // Returns (marker length, marker byte, start, ordered).
-fn list_marker(s: String, paragraph: bool) -> Option[(u64, u8, u64, bool)] {
+fn list_marker(s: Bytes, paragraph: bool) -> Option[(u64, u8, u64, bool)] {
     let c = byte(s, 0)
     let mut n: u64 = 1
     let mut start: u64 = 0
@@ -669,33 +846,34 @@ fn list_marker(s: String, paragraph: bool) -> Option[(u64, u8, u64, bool)] {
     if byte(s, n) != 0 && !space(byte(s, n)) {
         return None
     }
-    if paragraph && size(trim(piece(s, n, size(s)))) == 0 {
+    if paragraph && blank_from(s, n) {
         return None
     }
     Some((n, byte(s, n - 1), start, ordered))
 }
 
-fn continue_block(mut budget: ParseState, mut p: Parser, id: u64) -> Result[u8, ParseLimit] {
-    let tag = p.nodes[id].kind
+fn continue_block(mut budget: ParseState, mut p: Parser, line: Bytes, id: u64) -> Result[u8,
+    ParseLimit] {
+    let tag = p.blocks[id].kind
     if tag == 0 || tag == 4 {
         return Ok(0)
     }
     if tag == 3 {
-        if p.indent < 4 && byte(p.line, p.nonspace) == 62 {
+        if p.indent < 4 && byte(line, p.nonspace) == 62 {
             advance_nonspace(mut p)
-            advance(mut p, 1, false)
-            if space(byte(p.line, p.offset)) {
-                advance(mut p, 1, true)
+            advance(mut p, line, 1, false)
+            if space(byte(line, p.offset)) {
+                advance(mut p, line, 1, true)
             }
             return Ok(0)
         }
         return Ok(1)
     }
     if tag == 5 {
-        let padding = p.nodes[id].indent + p.nodes[id].padding
+        let padding = wide(p.blocks[id].indent) + wide(p.blocks[id].padding)
         if p.indent >= padding {
-            advance(mut p, padding, true)
-        } else if p.blank && p.nodes[id].first != 0 {
+            advance(mut p, line, padding, true)
+        } else if p.blank && wide(p.blocks[id].first) != 0 {
             advance_nonspace(mut p)
         } else {
             return Ok(1)
@@ -706,25 +884,23 @@ fn continue_block(mut budget: ParseState, mut p: Parser, id: u64) -> Result[u8, 
         return Ok(1)
     }
     if tag == 6 {
-        if p.nodes[id].fence != 0 {
-            let n = run(p.line, p.nonspace, p.nodes[id].marker)
-            if p.indent <= 3 && n >= p.nodes[id].fence && size(trim(piece(p.line, p.nonspace + n,
-                size(p.line)))) == 0 {
-                let endpoint = mapped_origin(p.maps[p.line_number - 1].runs, p.nonspace + n,
-                    p.nonspace + n)
-                include_extent(mut p, id, endpoint)
+        if wide(p.blocks[id].fence) != 0 {
+            let n = run(line, p.nonspace, p.blocks[id].marker)
+            if p.indent <= 3 && n >= wide(p.blocks[id].fence) && blank_from(line, p.nonspace + n) {
+                let endpoint = p.ls + p.nonspace + n
+                include(mut p, id, endpoint, endpoint)
                 let close_id = id
                 let close_line = p.line_number
                 finish_at(mut budget, close_id, close_line, mut p)?
                 return Ok(2)
             }
-            let mut remaining = p.nodes[id].indent
-            while remaining > 0 && space(byte(p.line, p.offset)) {
-                advance(mut p, 1, true)
+            let mut remaining = wide(p.blocks[id].indent)
+            while remaining > 0 && space(byte(line, p.offset)) {
+                advance(mut p, line, 1, true)
                 remaining -= 1
             }
         } else if p.indent >= 4 {
-            advance(mut p, 4, true)
+            advance(mut p, line, 4, true)
         } else if p.blank {
             advance_nonspace(mut p)
         } else {
@@ -733,7 +909,7 @@ fn continue_block(mut budget: ParseState, mut p: Parser, id: u64) -> Result[u8, 
         return Ok(0)
     }
     if tag == 7 {
-        return Ok(if p.blank && p.nodes[id].html >= 6 {
+        return Ok(if p.blank && p.blocks[id].html >= 6 {
             1
         } else {
             0
@@ -749,152 +925,162 @@ fn continue_block(mut budget: ParseState, mut p: Parser, id: u64) -> Result[u8, 
     Ok(1)
 }
 
-fn start_block(mut budget: ParseState, mut p: Parser, container: u64) -> Result[u8, ParseLimit] {
-    let s = piece(p.line, p.nonspace, size(p.line))
-    let c = byte(s, 0)
+fn start_block(mut budget: ParseState, mut p: Parser, line: Bytes, container: u64) -> Result[u8,
+    ParseLimit] {
+    let from = p.nonspace
+    let length = size(line)
+    let c = byte(line, from)
     if p.indent < 4 {
         if c == 62 {
             advance_nonspace(mut p)
-            advance(mut p, 1, false)
-            if space(byte(p.line, p.offset)) {
-                advance(mut p, 1, true)
+            advance(mut p, line, 1, false)
+            if space(byte(line, p.offset)) {
+                advance(mut p, line, 1, true)
             }
             close_unmatched(mut budget, mut p)?
-            add_block(mut budget, mut p, 3)?
+            add_block(mut budget, mut p, line, 3)?
             return Ok(1)
         }
-        let hashes = run(s, 0, 35)
-        if hashes >= 1 && hashes <= 6 && (byte(s, hashes) == 0 || space(byte(s, hashes))) {
-            advance_nonspace(mut p)
-            advance(mut p, hashes, false)
-            close_unmatched(mut budget, mut p)?
-            let id = add_block(mut budget, mut p, 2)?
-            p.nodes[id].number = hashes
-            let raw = trim(piece(p.line, p.offset, size(p.line)))
-            let mut end = size(raw)
-            while end > 0 && byte(raw, end - 1) == 35 {
-                end -= 1
-            }
-            let value = if end == 0 || end < size(raw) && space(byte(raw, end - 1)) {
-                trim(piece(raw, 0, end))
-            } else {
-                take raw
-            }
-            let (left, _) = trim_bounds(piece(p.line, p.offset, size(p.line)))
-            let begin = p.offset + left
-            append_content(mut budget, mut p, id, begin, begin + size(value))?
-            p.nodes[id].value = value
-            p.offset = size(p.line)
-            return Ok(2)
-        }
-        if c == 96 || c == 126 {
-            let n = run(s, 0, c)
-            if n >= 3 && (c != 96 || !contains(piece(s, n, size(s)), "`")) {
-                close_unmatched(mut budget, mut p)?
-                let id = add_block(mut budget, mut p, 6)?
-                p.nodes[id].fence = n
-                p.nodes[id].marker = c
-                p.nodes[id].indent = p.indent
+        if c == 35 {
+            let hashes = run(line, from, 35)
+            if hashes <= 6 && (byte(line, from + hashes) == 0 || space(byte(line, from + hashes))) {
                 advance_nonspace(mut p)
-                advance(mut p, n, false)
+                advance(mut p, line, hashes, false)
+                close_unmatched(mut budget, mut p)?
+                let id = add_block(mut budget, mut p, line, 2)?
+                p.blocks[id].number = thin(hashes)
+                let (lo, hi) = trim_range(line, p.offset, length)
+                let mut end = hi
+                while end > lo && line[end - 1] == 35 {
+                    end -= 1
+                }
+                let mut stop = hi
+                if end == lo || end < hi && space(line[end - 1]) {
+                    let (inner_lo, inner_hi) = trim_range(line, lo, end)
+                    stop = lo + (inner_hi - inner_lo)
+                }
+                admit(mut budget, 1)?
+                let at = list.len(p.text)
+                list.append(mut p.text, list.slice(line, lo, stop))
+                list.push(mut p.segs, Seg(at: thin(at), src: thin(p.ls + lo), pad: 0, term: thin(
+                    p.ls + stop)))
+                p.blocks[id].segs = 1
+                p.blocks[id].b = thin(list.len(p.text))
+                p.offset = length
                 return Ok(2)
             }
         }
-        let ht = html_block_type(s, p.nodes[container].kind == 1 || !p.closed && !p.blank &&
-            p.nodes[p.tip].kind == 1)
-        if ht != 0 {
-            close_unmatched(mut budget, mut p)?
-            let id = add_block(mut budget, mut p, 7)?
-            p.nodes[id].html = ht
-            return Ok(2)
+        if c == 96 || c == 126 {
+            let n = run(line, from, c)
+            if n >= 3 && (c != 96 || list.find_byte(line, from + n, length, 96) == None) {
+                close_unmatched(mut budget, mut p)?
+                let id = add_block(mut budget, mut p, line, 6)?
+                p.blocks[id].fence = thin(n)
+                p.blocks[id].marker = c
+                p.blocks[id].indent = thin(p.indent)
+                advance_nonspace(mut p)
+                advance(mut p, line, n, false)
+                return Ok(2)
+            }
         }
-        if p.nodes[container].kind == 1 && (c == 61 || c == 45) {
-            let n = run(s, 0, c)
-            if n != 0 && size(trim(piece(s, n, size(s)))) == 0 {
+        if c == 60 {
+            let ht = html_block_type(list.slice(line, from, length), p.blocks[container].kind ==
+                1 || !p.closed && !p.blank && p.blocks[p.tip].kind == 1)
+            if ht != 0 {
+                close_unmatched(mut budget, mut p)?
+                let id = add_block(mut budget, mut p, line, 7)?
+                p.blocks[id].html = ht
+                return Ok(2)
+            }
+        }
+        if p.blocks[container].kind == 1 && (c == 61 || c == 45) {
+            let n = run(line, from, c)
+            if n != 0 && blank_from(line, from + n) {
                 // Definitions at the start do not become heading content.
                 let remaining = remove_references(mut budget, mut p, container)?
                 if remaining {
                     close_unmatched(mut budget, mut p)?
-                    p.nodes[container].kind = 2
-                    extend_blocks(mut p, container)
-                    p.nodes[container].number = if c == 61 {
+                    p.blocks[container].kind = 2
+                    extend_blocks(mut p, line, container)
+                    p.blocks[container].number = if c == 61 {
                         1
                     } else {
                         2
                     }
-                    p.offset = size(p.line)
+                    p.offset = length
                     return Ok(2)
                 }
             }
         }
-        if thematic(s) {
+        if (c == 42 || c == 95 || c == 45) && thematic(list.slice(line, from, length)) {
             close_unmatched(mut budget, mut p)?
-            add_block(mut budget, mut p, 8)?
-            p.offset = size(p.line)
+            add_block(mut budget, mut p, line, 8)?
+            p.offset = length
             return Ok(2)
         }
-        if let Some((length, marker, start, ordered)) = list_marker(s, p.nodes[container].kind ==
-            1) {
-            let indent = p.indent
-            advance_nonspace(mut p)
-            advance(mut p, length, true)
-            let column = p.column
-            let offset = p.offset
-            while space(byte(p.line, p.offset)) && p.column - column < 5 {
-                advance(mut p, 1, true)
-            }
-            let spaces = p.column - column
-            let padding = if spaces < 1 || spaces >= 5 || p.offset == size(p.line) {
-                length + 1
-            } else {
-                length + spaces
-            }
-            if padding == length + 1 {
-                p.column = column
-                p.offset = offset
-                p.partial = false
-                if space(byte(p.line, p.offset)) {
-                    advance(mut p, 1, true)
+        if c == 42 || c == 43 || c == 45 || int.is_ascii_digit(c) {
+            if let Some((marker_length, marker, start, ordered)) = list_marker(list.slice(line,
+                from, length), p.blocks[container].kind == 1) {
+                let indent = p.indent
+                advance_nonspace(mut p)
+                advance(mut p, line, marker_length, true)
+                let column = p.column
+                let offset = p.offset
+                while space(byte(line, p.offset)) && p.column - column < 5 {
+                    advance(mut p, line, 1, true)
                 }
+                let spaces = p.column - column
+                let padding = if spaces < 1 || spaces >= 5 || p.offset == length {
+                    marker_length + 1
+                } else {
+                    marker_length + spaces
+                }
+                if padding == marker_length + 1 {
+                    p.column = column
+                    p.offset = offset
+                    p.partial = false
+                    if space(byte(line, p.offset)) {
+                        advance(mut p, line, 1, true)
+                    }
+                }
+                close_unmatched(mut budget, mut p)?
+                let mut owner = p.tip
+                if p.blocks[owner].kind != 4 || p.blocks[owner].marker != marker ||
+                    p.blocks[owner].flag != ordered {
+                    owner = add_block(mut budget, mut p, line, 4)?
+                    p.blocks[owner].marker = marker
+                    p.blocks[owner].flag = ordered
+                    p.blocks[owner].number = thin(start)
+                }
+                let id = add_block(mut budget, mut p, line, 5)?
+                p.blocks[id].indent = thin(indent)
+                p.blocks[id].padding = thin(padding)
+                return Ok(1)
             }
-            close_unmatched(mut budget, mut p)?
-            let mut list = p.tip
-            if p.nodes[list].kind != 4 || p.nodes[list].marker != marker || p.nodes[list].flag !=
-                ordered {
-                list = add_block(mut budget, mut p, 4)?
-                p.nodes[list].marker = marker
-                p.nodes[list].flag = ordered
-                p.nodes[list].number = start
-            }
-            let id = add_block(mut budget, mut p, 5)?
-            p.nodes[id].indent = indent
-            p.nodes[id].padding = padding
-            return Ok(1)
         }
     }
-    if p.indent >= 4 && p.nodes[p.tip].kind != 1 && !p.blank {
-        let indentation = p.maps[p.line_number - 1].runs[p.offset].start
-        advance(mut p, 4, true)
+    if p.indent >= 4 && p.blocks[p.tip].kind != 1 && !p.blank {
+        let indentation = p.ls + p.offset
+        advance(mut p, line, 4, true)
         close_unmatched(mut budget, mut p)?
-        let id = add_block(mut budget, mut p, 6)?
-        p.sources[id].row.primary.start = indentation
+        let id = add_block(mut budget, mut p, line, 6)?
+        p.blocks[id].start = thin(indentation)
         return Ok(2)
     }
     Ok(0)
 }
 
-fn incorporate(mut budget: ParseState, mut p: Parser, take line: String) -> Result[(), ParseLimit] {
-    p.line = take line
+fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(), ParseLimit] {
     p.line_number += 1
     p.oldtip = p.tip
     p.offset = 0
     p.column = 0
     p.partial = false
     let mut container: u64 = 0
-    while p.nodes[container].last != 0 && p.nodes[p.nodes[container].last].open {
-        let child = p.nodes[container].last
-        find_nonspace(mut p)
-        let status = continue_block(mut budget, mut p, child)?
+    while wide(p.blocks[container].last) != 0 && p.blocks[wide(p.blocks[container].last)].open {
+        let child = wide(p.blocks[container].last)
+        find_nonspace(mut p, line)
+        let status = continue_block(mut budget, mut p, line, child)?
         if status == 2 {
             return Ok(())
         }
@@ -905,10 +1091,10 @@ fn incorporate(mut budget: ParseState, mut p: Parser, take line: String) -> Resu
     }
     p.closed = container == p.oldtip
     p.matched = container
-    let mut leaf = p.nodes[container].kind == 6 || p.nodes[container].kind == 7
+    let mut leaf = p.blocks[container].kind == 6 || p.blocks[container].kind == 7
     while !leaf {
-        find_nonspace(mut p)
-        let res = start_block(mut budget, mut p, container)?
+        find_nonspace(mut p, line)
+        let res = start_block(mut budget, mut p, line, container)?
         if res == 0 {
             advance_nonspace(mut p)
             break
@@ -916,53 +1102,72 @@ fn incorporate(mut budget: ParseState, mut p: Parser, take line: String) -> Resu
         container = p.tip
         leaf = res == 2
     }
-    if !p.closed && !p.blank && p.nodes[p.tip].kind == 1 {
-        add_line(mut budget, mut p)?
+    if !p.closed && !p.blank && p.blocks[p.tip].kind == 1 {
+        add_line(mut budget, mut p, line)?
     } else {
         close_unmatched(mut budget, mut p)?
-        let tag = p.nodes[container].kind
+        let tag = p.blocks[container].kind
         if tag == 1 || tag == 6 || tag == 7 {
-            add_line(mut budget, mut p)?
-            if tag == 7 && html_closed(piece(p.line, p.offset, size(p.line)),
-                p.nodes[container].html) {
+            add_line(mut budget, mut p, line)?
+            if tag == 7 && html_closed(list.slice(line, p.offset, size(line)),
+                p.blocks[container].html) {
                 let close_id = container
                 let close_line = p.line_number
                 finish_at(mut budget, close_id, close_line, mut p)?
             }
-        } else if p.offset < size(p.line) && !p.blank {
-            add_block(mut budget, mut p, 1)?
+        } else if p.offset < size(line) && !p.blank {
+            add_block(mut budget, mut p, line, 1)?
             advance_nonspace(mut p)
-            add_line(mut budget, mut p)?
+            add_line(mut budget, mut p, line)?
         }
     }
     Ok(())
 }
 
-fn entity_lookup(name: String) -> Option[String] {
+// Appends the value of the entity named `s[a .. b]`.
+fn entity_lookup(s: Bytes, a: u64, b: u64, mut out: Bytes) -> bool {
+    let data = string.as_bytes(ENTITY_DATA)
     let mut low: u64 = 0
     let mut high = ENTITY_COUNT
     while low < high {
         let middle = low + (high - low) / 2
-        let at: u64 = ENTITY_INDEX[middle]
-        let mut end = at
-        while byte(ENTITY_DATA, end) != 0 {
-            end += 1
+        let mut j: u64 = ENTITY_INDEX[middle]
+        let mut i = a
+        // 0: the name sorts before the key. 1: equal. 2: after.
+        let mut order: u8 = 1
+        loop {
+            let k = data[j]
+            if i == b {
+                if k != 0 {
+                    order = 0
+                }
+                break
+            }
+            if k == 0 || s[i] > k {
+                order = 2
+                break
+            }
+            if s[i] < k {
+                order = 0
+                break
+            }
+            i += 1
+            j += 1
         }
-        let key = piece(ENTITY_DATA, at, end)
-        if name < key {
+        if order == 0 {
             high = middle
-        } else if name > key {
+        } else if order == 2 {
             low = middle + 1
         } else {
-            let start = end + 1
-            end = start
-            while byte(ENTITY_DATA, end) != 0 {
-                end += 1
+            j += 1
+            while data[j] != 0 {
+                list.push(mut out, data[j])
+                j += 1
             }
-            return Some(piece(ENTITY_DATA, start, end))
+            return true
         }
     }
-    None
+    false
 }
 
 fn unicode_punctuation(c: char) -> bool {
@@ -982,14 +1187,38 @@ fn unicode_punctuation(c: char) -> bool {
     }
 }
 
-fn entity(s: String, at: u64) -> Option[(String, u64)] {
-    if byte(s, at) != 38 {
+fn low_byte(v: u32) -> u8 {
+    int.narrow(v)
+}
+
+fn push_scalar(mut out: Bytes, code: u32) {
+    if code < 0x80 {
+        list.push(mut out, low_byte(code))
+    } else if code < 0x800 {
+        list.push(mut out, low_byte(0xc0 | (code >> 6)))
+        list.push(mut out, low_byte(0x80 | (code & 0x3f)))
+    } else if code < 0x10000 {
+        list.push(mut out, low_byte(0xe0 | (code >> 12)))
+        list.push(mut out, low_byte(0x80 | ((code >> 6) & 0x3f)))
+        list.push(mut out, low_byte(0x80 | (code & 0x3f)))
+    } else {
+        list.push(mut out, low_byte(0xf0 | (code >> 18)))
+        list.push(mut out, low_byte(0x80 | ((code >> 12) & 0x3f)))
+        list.push(mut out, low_byte(0x80 | ((code >> 6) & 0x3f)))
+        list.push(mut out, low_byte(0x80 | (code & 0x3f)))
+    }
+}
+
+// An entity at `s[at]` that ends before `limit`: appends its value and returns its end.
+fn entity(s: Bytes, limit: u64, at: u64, mut out: Bytes) -> Option[u64] {
+    let bounded = list.slice(s, 0, limit)
+    if byte(bounded, at) != 38 {
         return None
     }
     let mut end = at + 1
-    if byte(s, end) == 35 {
+    if byte(bounded, end) == 35 {
         end += 1
-        let hex = byte(s, end) == 120 || byte(s, end) == 88
+        let hex = byte(bounded, end) == 120 || byte(bounded, end) == 88
         if hex {
             end += 1
         }
@@ -1006,84 +1235,116 @@ fn entity(s: String, at: u64) -> Option[(String, u64)] {
             7
         }
         while end - begin < max {
-            let Some(digit) = int.ascii_digit(byte(s, end), base) else {
+            let Some(digit) = int.ascii_digit(byte(bounded, end), base) else {
                 break
             }
             value = value * base + int.widen(digit)
             end += 1
         }
-        if end == begin || byte(s, end) != 59 {
+        if end == begin || byte(bounded, end) != 59 {
             return None
         }
         // CommonMark numeric references replace invalid scalars with U+FFFD.
-        let c = if value == 0 || value > 1114111 || value >= 55296 && value <= 57343 {
-            '\u{fffd}'
+        if value == 0 || value > 1114111 || value >= 55296 && value <= 57343 {
+            push_scalar(mut out, 0xfffd)
         } else {
-            match char.from_u32(value) {
-                Some(c) => c,
-                None => '\u{fffd}',
-            }
+            push_scalar(mut out, value)
         }
-        let mut out = string.new()
-        string.push_char(mut out, c)
-        return Some((take out, end + 1))
+        return Some(end + 1)
     }
-    while end - at <= 32 && alpha_numeric(byte(s, end)) {
+    while end - at <= 32 && alpha_numeric(byte(bounded, end)) {
         end += 1
     }
-    if end - at < 3 || byte(s, end) != 59 {
+    if end - at < 3 || byte(bounded, end) != 59 {
         return None
     }
-    match entity_lookup(piece(s, at + 1, end)) {
-        Some(value) => Some((value, end + 1)),
-        None => None,
+    if entity_lookup(bounded, at + 1, end, mut out) {
+        Some(end + 1)
+    } else {
+        None
     }
 }
 
-fn unescape(s: String, escapes: bool) -> String {
-    let mut out: List[u8] = list.new()
-    let mut i: u64 = 0
-    while i < size(s) {
-        if escapes && byte(s, i) == 92 && punctuation(byte(s, i + 1)) {
-            list.push(mut out, byte(s, i + 1))
+// The text range of `s[a ..]` with backslash escapes and entities replaced. `s[0]` is text
+// offset `base`. The range is the source itself when nothing in it decodes.
+fn unescape(s: Bytes, base: u64, a: u64, mut extra: Bytes, escapes: bool) -> (u64, u64) {
+    let b = size(s)
+    let plain = if escapes {
+        list.find_byte2(s, a, b, 38, 92) == None
+    } else {
+        list.find_byte(s, a, b, 38) == None
+    }
+    if plain {
+        return (base + a, base + b)
+    }
+    let start = list.len(extra)
+    let mut i = a
+    while i < b {
+        let c = s[i]
+        if escapes && c == 92 && punctuation(byte(s, i + 1)) {
+            list.push(mut extra, s[i + 1])
             i += 2
-        } else if let Some((value, end)) = entity(s, i) {
-            append(mut out, value)
+        } else if let Some(end) = entity(s, b, i, mut extra) {
             i = end
         } else {
-            list.push(mut out, byte(s, i))
+            list.push(mut extra, c)
             i += 1
         }
     }
-    finish(take out)
+    (EXTRA + start, EXTRA + list.len(extra))
 }
 
-fn normalize_uri(s: String) -> String {
-    let mut out: List[u8] = list.new()
-    let hex = "0123456789ABCDEF"
-    let mut i: u64 = 0
-    while i < size(s) {
-        let b = byte(s, i)
-        if alpha_numeric(b) || member(";/?:@&=+$,-_.!~*'()#", byte(s, i)) || b == 37 && i + 2 <
-            size(s) && int.ascii_digit(byte(s, i + 1), 16) != None && int.ascii_digit(byte(s, i +
-            2), 16) != None {
-            list.push(mut out, b)
-            if b == 37 {
-                list.push(mut out, byte(s, i + 1))
-                list.push(mut out, byte(s, i + 2))
-                i += 2
-            }
+fn uri_byte(s: Bytes, extra: Bytes, decoded: bool, i: u64) -> u8 {
+    if decoded {
+        extra[i]
+    } else {
+        s[i]
+    }
+}
+
+fn uri_plain(s: Bytes, extra: Bytes, decoded: bool, i: u64, b: u64) -> bool {
+    let c = uri_byte(s, extra, decoded, i)
+    alpha_numeric(c) || member(string.as_bytes(";/?:@&=+$,-_.!~*'()#"), c) || c == 37 && i + 2 <
+        b && int.ascii_digit(uri_byte(s, extra, decoded, i + 1), 16) != None && int.ascii_digit(
+        uri_byte(s, extra, decoded, i + 2), 16) != None
+}
+
+// Percent-encodes a text range of `s` or of `extra`, as commonmark.js normalizeURI does.
+fn normalize_uri(s: Bytes, base: u64, range: (u64, u64), mut extra: Bytes) -> (u64, u64) {
+    let (ra, rb) = range
+    let decoded = ra >= EXTRA
+    let shift = if decoded {
+        EXTRA
+    } else {
+        base
+    }
+    let a = ra - shift
+    let b = rb - shift
+    let mut i = a
+    while i < b && uri_plain(s, extra, decoded, i, b) {
+        i += 1
+    }
+    if i == b {
+        return range
+    }
+    let hex = string.as_bytes("0123456789ABCDEF")
+    let start = list.len(extra)
+    i = a
+    while i < b {
+        let c = uri_byte(s, extra, decoded, i)
+        if uri_plain(s, extra, decoded, i, b) {
+            list.push(mut extra, c)
         } else {
-            list.push(mut out, 37u8)
-            list.push(mut out, byte(hex, int.widen(b / 16u8)))
-            list.push(mut out, byte(hex, int.widen(b % 16u8)))
+            list.push(mut extra, 37u8)
+            list.push(mut extra, hex[int.widen(c / 16u8)])
+            list.push(mut extra, hex[int.widen(c % 16u8)])
         }
         i += 1
     }
-    finish(take out)
+    (EXTRA + start, EXTRA + list.len(extra))
 }
 
-fn skip_space(s: String, at: u64) -> u64 {
+fn skip_space(s: Bytes, at: u64) -> u64 {
     let mut i = at
     while space(byte(s, i)) {
         i += 1
@@ -1097,7 +1358,8 @@ fn skip_space(s: String, at: u64) -> u64 {
     i
 }
 
-fn destination(s: String, at: u64) -> Option[(String, u64)] {
+// Returns the destination's text range and where it ends in `s`.
+fn destination(s: Bytes, base: u64, mut extra: Bytes, at: u64) -> Option[(u64, u64, u64)] {
     let angle = byte(s, at) == 60
     let begin = if angle {
         at + 1
@@ -1107,14 +1369,16 @@ fn destination(s: String, at: u64) -> Option[(String, u64)] {
     let mut i = begin
     let mut depth: u64 = 0
     while i < size(s) {
-        let c = byte(s, i)
+        let c = s[i]
         if c == 92 && punctuation(byte(s, i + 1)) {
             i += 2
             continue
         }
         if angle {
             if c == 62 {
-                return Some((normalize_uri(unescape(piece(s, begin, i), true)), i + 1))
+                let raw = unescape(list.slice(s, 0, i), base, begin, mut extra, true)
+                let (da, db) = normalize_uri(s, base, raw, mut extra)
+                return Some((da, db, i + 1))
             }
             if c == 60 || c == 10 {
                 return None
@@ -1138,10 +1402,17 @@ fn destination(s: String, at: u64) -> Option[(String, u64)] {
     if angle || depth != 0 || i == begin && byte(s, i) != 41 {
         return None
     }
-    Some((normalize_uri(unescape(piece(s, begin, i), true)), i))
+    let stop = if i > size(s) {
+        size(s)
+    } else {
+        i
+    }
+    let bare = unescape(list.slice(s, 0, stop), base, begin, mut extra, true)
+    let (da, db) = normalize_uri(s, base, bare, mut extra)
+    Some((da, db, stop))
 }
 
-fn link_title(s: String, at: u64) -> Option[(String, u64)] {
+fn link_title(s: Bytes, base: u64, mut extra: Bytes, at: u64) -> Option[(u64, u64, u64)] {
     let c = byte(s, at)
     if c != 34 && c != 39 && c != 40 {
         return None
@@ -1153,13 +1424,14 @@ fn link_title(s: String, at: u64) -> Option[(String, u64)] {
     }
     let mut i = at + 1
     while i < size(s) {
-        if byte(s, i) == close {
-            return Some((unescape(piece(s, at + 1, i), true), i + 1))
+        if s[i] == close {
+            let (ta, tb) = unescape(list.slice(s, 0, i), base, at + 1, mut extra, true)
+            return Some((ta, tb, i + 1))
         }
-        if c == 40 && byte(s, i) == 40 {
+        if c == 40 && s[i] == 40 {
             return None
         }
-        if byte(s, i) == 92 && punctuation(byte(s, i + 1)) {
+        if s[i] == 92 && punctuation(byte(s, i + 1)) {
             i += 1
         }
         i += 1
@@ -1167,20 +1439,20 @@ fn link_title(s: String, at: u64) -> Option[(String, u64)] {
     None
 }
 
-fn label_end(s: String, at: u64) -> u64 {
+fn label_end(s: Bytes, at: u64) -> u64 {
     if byte(s, at) != 91 {
         return at
     }
     let mut i = at + 1
     let mut count: u64 = 0
     while i < size(s) && count <= 999 {
-        if byte(s, i) == 93 {
+        if s[i] == 93 {
             return i + 1
         }
-        if byte(s, i) == 91 {
+        if s[i] == 91 {
             return at
         }
-        if byte(s, i) == 92 && i + 1 < size(s) {
+        if s[i] == 92 && i + 1 < size(s) {
             i += 1
         }
         i += 1
@@ -1189,13 +1461,17 @@ fn label_end(s: String, at: u64) -> u64 {
     at
 }
 
-fn normalize_label(s: String) -> String {
-    let folded = fold_label(s)
-    let mut out = string.new()
+// Writes the folded label with its whitespace collapsed to `out`, or nothing when the label
+// is blank or not UTF-8. Folding maps no scalar to or from whitespace.
+fn normalize_label(mut out: String, raw: Bytes) {
+    string.clear(mut out)
+    let Some(s) = string.view_utf8(raw) else {
+        return
+    }
     let mut pending = false
     let mut any = false
     let mut at = 0u64
-    while let Some((c, next)) = string.next_scalar(folded, at) {
+    while let Some((c, next)) = string.next_scalar(s, at) {
         at = next
         if char.is_whitespace(c) {
             pending = any
@@ -1203,88 +1479,108 @@ fn normalize_label(s: String) -> String {
             if pending {
                 string.push_char(mut out, ' ')
             }
-            string.push_char(mut out, c)
+            let folded = special_fold(c)
+            if folded == "" {
+                string.push_lower(mut out, c)
+            } else {
+                string.push(mut out, folded)
+            }
             pending = false
             any = true
         }
     }
-    take out
 }
 
-fn line_end(s: String, at: u64) -> Option[u64] {
+fn line_end(s: Bytes, at: u64) -> Option[u64] {
     let mut i = at
     while space(byte(s, i)) {
         i += 1
     }
-    if i == size(s) {
-        Some(i)
-    } else if byte(s, i) == 10 {
+    if i >= size(s) {
+        Some(size(s))
+    } else if s[i] == 10 {
         Some(i + 1)
     } else {
         None
     }
 }
 
-fn reference(mut budget: ParseState, s: String, mut refs: Map[String, Reference]) -> Result[u64,
-    ParseLimit] {
+// A link reference definition at the start of `s`, whose first byte is text offset `base`.
+// Returns the bytes it takes, or zero.
+fn reference(mut budget: ParseState, s: Bytes, base: u64, mut extra: Bytes, mut refs: Map[String,
+    Reference], mut label: String) -> Result[u64, ParseLimit] {
     let n = label_end(s, 0)
     if n == 0 || byte(s, n) != 58 {
         return Ok(0)
     }
-    let label = normalize_label(piece(s, 1, n - 1))
+    normalize_label(mut label, list.slice(s, 1, n - 1))
     if label == "" {
         return Ok(0)
     }
+    let mark = list.len(extra)
     let dest_start = skip_space(s, n + 1)
-    let Some((dest, end)) = destination(s, dest_start) else {
+    let Some((da, db, end)) = destination(s, base, mut extra, dest_start) else {
         return Ok(0)
     }
     let after_space = skip_space(s, end)
-    let mut title = ""
+    let mut ta: u64 = 0
+    let mut tb: u64 = 0
     let mut consumed = line_end(s, end)
     if after_space > end {
-        if let Some((value, after)) = link_title(s, after_space) {
+        if let Some((xa, xb, after)) = link_title(s, base, mut extra, after_space) {
             if let Some(final) = line_end(s, after) {
                 consumed = Some(final)
-                title = value
+                ta = xa
+                tb = xb
             }
         }
     }
-    let Some(final) = consumed else {
+    let Some(taken) = consumed else {
+        list.truncate(mut extra, mark)
         return Ok(0)
     }
-    if !map.contains(refs, label) {
+    if map.contains(refs, label) {
+        list.truncate(mut extra, mark)
+    } else {
         admit(mut budget, 1)?
-        map.insert(mut refs, take label, Reference(destination: dest, title: title))
+        map.insert(mut refs, string.from(label), Reference(da, db, ta, tb))
     }
-    Ok(final)
+    Ok(taken)
 }
 
 fn remove_references(mut budget: ParseState, mut p: Parser, id: u64) -> Result[bool, ParseLimit] {
-    let value = string.from(p.nodes[id].value)
-    let mut removed = 0u64
-    let length = size(value)
-    while byte(value, removed) == 91 {
-        let n = reference(mut budget, string.slice(value, removed, length), mut p.refs)?
+    let first = wide(p.blocks[id].a)
+    let b = wide(p.blocks[id].b)
+    let mut a = first
+    while a < b && p.text[a] == 91 {
+        let n = reference(mut budget, list.slice(p.text, a, b), a, mut p.extra, mut p.refs,
+            mut p.label)?
         if n == 0 {
             break
         }
-        removed += n
+        a += n
     }
-    let rest = string.slice(value, removed, length)
-    let (a, b) = trim_bounds(rest)
-    if removed > 0 {
-        let mapped_length = list.len(p.sources[id].runs)
-        let first = if removed < mapped_length {
-            removed
-        } else {
-            mapped_length
+    let (lo, hi) = trim_range(p.text, a, b)
+    if a > first {
+        p.has_refs = true
+        let mut seg = wide(p.blocks[id].seg)
+        let mut left = wide(p.blocks[id].segs)
+        while left > 0 && wide(p.segs[seg].at) < a {
+            seg += 1
+            left -= 1
         }
-        p.sources[id].row.primary = mapped_origin(p.sources[id].runs, first + a, first + b)
-        content_slice(mut budget, mut p, id, first, mapped_length)?
-        p.nodes[id].value = string.from(rest)
+        p.blocks[id].a = thin(a)
+        p.blocks[id].seg = thin(seg)
+        p.blocks[id].segs = thin(left)
+        hand_up(mut p, id)
+        if lo == hi {
+            p.blocks[id].start = thin(ABSENT)
+        } else {
+            p.blocks[id].start = thin(src_start(p.segs, seg, seg + left, lo))
+            p.blocks[id].end = thin(src_end(p.segs, seg, seg + left, hi - 1, p.text[hi - 1]))
+        }
     }
-    Ok(a != b)
+    Ok(lo != hi)
 }
 
 type Delimiter {
@@ -1307,24 +1603,125 @@ type Bracket {
     delimiter: u64,
 }
 
-type InlineParser {
-    runs: List[SourceSpan],
-    source: String,
-    at: u64,
-    delimiters: List[Delimiter],
-    top: u64,
-    brackets: List[Bracket],
-    link_ends: List[LinkEnds],
+// An inline of the paragraph or heading being parsed. Links use zero as null, and slot
+// zero is the root.
+type Inode {
+    kind: u8,
+    parent: u64,
+    first: u64,
+    last: u64,
+    next: u64,
+    prev: u64,
+    // Text range.
+    a: u64,
+    b: u64,
+    // Source span.
+    s: u64,
+    e: u64,
+    // Destination and title text ranges, or a wikilink's target and label spans.
+    ia: u64,
+    ib: u64,
+    ta: u64,
+    tb: u64,
 }
 
-fn text_node(mut budget: ParseState, mut p: Parser, parent: u64, take value: String, tag: u8) ->
-    Result[u64, ParseLimit] {
-    let id = new_child(mut budget, mut p, parent, tag)?
-    p.nodes[id].value = take value
+// The inline parser's state. Its lists are emptied, not freed, between paragraphs.
+type Ip {
+    nodes: List[Inode],
+    extra: Bytes,
+    delimiters: List[Delimiter],
+    brackets: List[Bracket],
+    ticks: List[u64],
+    next_run: List[u64],
+    runs: List[u64],
+    longest_run: u64,
+    link_ends: List[LinkEnds],
+    label: String,
+    special: Bytes,
+    has_ticks: bool,
+    has_links: bool,
+    has_refs: bool,
+    wiki: bool,
+    at: u64,
+    top: u64,
+    // Where the subject starts in the text, and its lines.
+    base: u64,
+    seg_lo: u64,
+    seg_hi: u64,
+}
+
+// The source span of subject bytes `x .. y`.
+fn origin(s: Bytes, segs: List[Seg], ip: Ip, x: u64, y: u64) -> (u64, u64) {
+    if x < y {
+        (src_start(segs, ip.seg_lo, ip.seg_hi, ip.base + x), src_end(segs, ip.seg_lo, ip.seg_hi,
+            ip.base + y - 1, s[y - 1]))
+    } else if x > 0 {
+        let end = src_end(segs, ip.seg_lo, ip.seg_hi, ip.base + x - 1, s[x - 1])
+        (end, end)
+    } else {
+        let start = src_start(segs, ip.seg_lo, ip.seg_hi, ip.base)
+        (start, start)
+    }
+}
+
+fn inode(mut budget: ParseState, mut ip: Ip, parent: u64, kind: u8, a: u64, b: u64, extent: (u64,
+    u64)) -> Result[u64, ParseLimit] {
+    admit(mut budget, 1)?
+    let (s, e) = extent
+    let id = list.len(ip.nodes)
+    let prev = ip.nodes[parent].last
+    list.push(mut ip.nodes, Inode(kind, parent, first: 0, last: 0, next: 0, prev, a, b, s, e, ia: 0,
+        ib: 0, ta: 0, tb: 0))
+    if prev != 0 {
+        ip.nodes[prev].next = id
+    } else {
+        ip.nodes[parent].first = id
+    }
+    ip.nodes[parent].last = id
     Ok(id)
 }
 
-fn remove_delimiter(mut ip: InlineParser, id: u64) -> () {
+// A text node for subject bytes `x .. y`.
+fn text_node(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], x: u64, y: u64) ->
+    Result[u64, ParseLimit] {
+    let extent = origin(s, segs, ip, x, y)
+    let a = ip.base + x
+    let b = ip.base + y
+    inode(mut budget, mut ip, 0, 9, a, b, extent)
+}
+
+fn unlink(mut ip: Ip, id: u64) -> () {
+    let parent = ip.nodes[id].parent
+    let prev = ip.nodes[id].prev
+    let next = ip.nodes[id].next
+    if prev != 0 {
+        ip.nodes[prev].next = next
+    } else {
+        ip.nodes[parent].first = next
+    }
+    if next != 0 {
+        ip.nodes[next].prev = prev
+    } else {
+        ip.nodes[parent].last = prev
+    }
+    ip.nodes[id].prev = 0
+    ip.nodes[id].next = 0
+}
+
+fn move_child(mut ip: Ip, id: u64, parent: u64) -> () {
+    unlink(mut ip, id)
+    let last = ip.nodes[parent].last
+    ip.nodes[id].parent = parent
+    ip.nodes[id].prev = last
+    if last != 0 {
+        ip.nodes[last].next = id
+    } else {
+        ip.nodes[parent].first = id
+    }
+    ip.nodes[parent].last = id
+}
+
+fn remove_delimiter(mut ip: Ip, id: u64) -> () {
     let prev = ip.delimiters[id].prev
     let next = ip.delimiters[id].next
     if prev != 0 {
@@ -1337,8 +1734,7 @@ fn remove_delimiter(mut ip: InlineParser, id: u64) -> () {
     }
 }
 
-fn process_emphasis(mut budget: ParseState, mut p: Parser, mut ip: InlineParser, bottom: u64) ->
-    Result[(), ParseLimit] {
+fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(), ParseLimit] {
     if ip.top == 0 {
         return Ok(())
     }
@@ -1347,12 +1743,9 @@ fn process_emphasis(mut budget: ParseState, mut p: Parser, mut ip: InlineParser,
         closer = ip.delimiters[closer].prev
     }
     // One lower bound per marker, flanking class and length modulo three.
-    let mut bounds: List[u64] = list.new()
-    let mut k: u64 = 0
-    while k < 12 {
-        admit(mut budget, 1)?
-        list.push(mut bounds, bottom)
-        k += 1
+    let mut bounds: Inline[u64, 12] =[0; 12]
+    for k in 0u64 .. 12 {
+        bounds[k] = bottom
     }
     while closer != 0 {
         if !ip.delimiters[closer].closes {
@@ -1397,49 +1790,45 @@ fn process_emphasis(mut budget: ParseState, mut p: Parser, mut ip: InlineParser,
         }
         let left = ip.delimiters[opener].node
         let right = ip.delimiters[closer].node
-        let left_size = size(p.nodes[left].value)
-        let right_size = size(p.nodes[right].value)
-        let left_span = p.sources[left].row.primary
-        let right_span = p.sources[right].row.primary
-        let extent = cover(left_span.end - used, right_span.start + used)
         ip.delimiters[opener].count -= used
         ip.delimiters[closer].count -= used
-        string.truncate(mut p.nodes[left].value, left_size - used)
-        string.truncate(mut p.nodes[right].value, right_size - used)
-        let parent = p.nodes[left].parent
-        let emph = new_child(mut budget, mut p, parent, if used == 1 {
+        // The opener gives up its last markers and the closer its first.
+        ip.nodes[left].b -= used
+        ip.nodes[left].e -= used
+        ip.nodes[right].a += used
+        ip.nodes[right].s += used
+        let extent = (ip.nodes[left].e, ip.nodes[right].s)
+        let parent = ip.nodes[left].parent
+        let emph = inode(mut budget, mut ip, parent, if used == 1 {
             14
         } else {
             15
-        })?
-        p.sources[emph].row.primary = extent
-        p.sources[left].row.primary.end -= used
-        p.sources[right].row.primary.start += used
-        let mut current = p.nodes[left].next
+        }, 0, 0, extent)?
+        let mut current = ip.nodes[left].next
         while current != right && current != 0 && current != emph {
-            let next = p.nodes[current].next
-            move_child(mut p, current, emph)
-            current = next
+            let following = ip.nodes[current].next
+            move_child(mut ip, current, emph)
+            current = following
         }
         // Insert the new emphasis immediately after the opener.
-        unlink(mut p, emph)
-        let next = p.nodes[left].next
-        p.nodes[emph].prev = left
-        p.nodes[emph].next = next
-        p.nodes[left].next = emph
+        unlink(mut ip, emph)
+        let next = ip.nodes[left].next
+        ip.nodes[emph].prev = left
+        ip.nodes[emph].next = next
+        ip.nodes[left].next = emph
         if next != 0 {
-            p.nodes[next].prev = emph
+            ip.nodes[next].prev = emph
         } else {
-            p.nodes[parent].last = emph
+            ip.nodes[parent].last = emph
         }
         ip.delimiters[opener].next = closer
         ip.delimiters[closer].prev = opener
         if ip.delimiters[opener].count == 0 {
-            unlink(mut p, left)
+            unlink(mut ip, left)
             remove_delimiter(mut ip, opener)
         }
         if ip.delimiters[closer].count == 0 {
-            unlink(mut p, right)
+            unlink(mut ip, right)
             let next_closer = ip.delimiters[closer].next
             remove_delimiter(mut ip, closer)
             closer = next_closer
@@ -1452,7 +1841,30 @@ fn process_emphasis(mut budget: ParseState, mut p: Parser, mut ip: InlineParser,
     Ok(())
 }
 
-fn adjacent_class(s: String, at: u64, previous: bool) -> (bool, bool) {
+fn continuation(s: Bytes, at: u64) -> u32 {
+    let b: u32 = int.widen(byte(s, at))
+    b & 0x3f
+}
+
+// The scalar that starts at `s[pos]`, which is not ASCII.
+fn scalar_at(s: Bytes, pos: u64) -> char {
+    let lead: u32 = int.widen(s[pos])
+    let code: u32 = if lead < 0xe0 {
+        ((lead & 0x1f) << 6) | continuation(s, pos + 1)
+    } else if lead < 0xf0 {
+        ((lead & 0x0f) << 12) | (continuation(s, pos + 1) << 6) | continuation(s, pos + 2)
+    } else {
+        ((lead & 0x07) << 18) | (continuation(s, pos + 1) << 12) | (continuation(s, pos + 2) << 6) |
+            continuation(s, pos + 3)
+    }
+    match char.from_u32(code) {
+        Some(c) => c,
+        None => '\u{fffd}',
+    }
+}
+
+// Whether the scalar before or at `at` is whitespace, and whether it is punctuation.
+fn adjacent_class(s: Bytes, at: u64, previous: bool) -> (bool, bool) {
     if previous && at == 0 || !previous && at == size(s) {
         return (true, false)
     }
@@ -1461,28 +1873,31 @@ fn adjacent_class(s: String, at: u64, previous: bool) -> (bool, bool) {
     } else {
         at
     }
+    let near = s[pos]
+    if near < 128 {
+        return (near == 32 || near >= 9 && near <= 13 && near != 11, punctuation(near))
+    }
     if previous {
-        while pos > 0 && byte(s, pos) >= 128 && byte(s, pos) < 192 {
+        while pos > 0 && s[pos] >= 128 && s[pos] < 192 {
             pos -= 1
         }
     }
-    let (c, _) = option.unwrap(string.next_scalar(s, pos))
-    (c == ' ' || c == '\t' || c == '\n' || c == '\r' || char.to_u32(c) == 12 || char.category(c) ==
-        Zs, unicode_punctuation(c) || punctuation(byte(s, pos)))
+    let c = scalar_at(s, pos)
+    (char.category(c) == Zs, unicode_punctuation(c))
 }
 
-fn handle_delimiter(mut budget: ParseState, mut p: Parser, parent: u64, mut ip: InlineParser) ->
-    Result[(), ParseLimit] {
-    let c = byte(ip.source, ip.at)
-    let n = run(ip.source, ip.at, c)
-    let (before_ws, before_punct) = adjacent_class(ip.source, ip.at, true)
-    let (after_ws, after_punct) = adjacent_class(ip.source, ip.at + n, false)
+fn handle_delimiter(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg]) -> Result[(),
+    ParseLimit] {
+    let c = s[ip.at]
+    let n = run(s, ip.at, c)
+    let (before_ws, before_punct) = adjacent_class(s, ip.at, true)
+    let (after_ws, after_punct) = adjacent_class(s, ip.at + n, false)
     let left = !after_ws && (!after_punct || before_ws || before_punct)
     let right = !before_ws && (!before_punct || after_ws || after_punct)
     let opens = left && (c != 95 || !right || before_punct)
     let closes = right && (c != 95 || !left || after_punct)
-    let id = text_node(mut budget, mut p, parent, piece(ip.source, ip.at, ip.at + n), 9)?
-    inline_source(mut p, id, ip.runs, ip.at, ip.at + n)
+    let start = ip.at
+    let id = text_node(mut budget, mut ip, s, segs, start, start + n)?
     if opens || closes {
         let d = list.len(ip.delimiters)
         if ip.top != 0 {
@@ -1497,9 +1912,10 @@ fn handle_delimiter(mut budget: ParseState, mut p: Parser, parent: u64, mut ip: 
     Ok(())
 }
 
-fn email_address(s: String) -> bool {
+fn email_address(s: Bytes) -> bool {
     let mut i: u64 = 0
-    while i < size(s) && (alpha_numeric(byte(s, i)) || member(".!#$%&'*+/=?^_`{|}~-", byte(s, i))) {
+    while i < size(s) && (alpha_numeric(s[i]) || member(string.as_bytes(".!#$%&'*+/=?^_`{|}~-"),
+        s[i])) {
         i += 1
     }
     if i == 0 || byte(s, i) != 64 {
@@ -1508,19 +1924,19 @@ fn email_address(s: String) -> bool {
     i += 1
     while i < size(s) {
         let start = i
-        if !alpha_numeric(byte(s, i)) {
+        if !alpha_numeric(s[i]) {
             return false
         }
-        while i < size(s) && (alpha_numeric(byte(s, i)) || byte(s, i) == 45) {
+        while i < size(s) && (alpha_numeric(s[i]) || s[i] == 45) {
             i += 1
         }
-        if i - start > 63 || !alpha_numeric(byte(s, i - 1)) {
+        if i - start > 63 || !alpha_numeric(s[i - 1]) {
             return false
         }
         if i == size(s) {
             return true
         }
-        if byte(s, i) != 46 {
+        if s[i] != 46 {
             return false
         }
         i += 1
@@ -1528,7 +1944,7 @@ fn email_address(s: String) -> bool {
     false
 }
 
-fn uri_scheme(s: String) -> bool {
+fn uri_scheme(s: Bytes) -> bool {
     if !int.is_ascii_alpha(byte(s, 0)) {
         return false
     }
@@ -1541,7 +1957,7 @@ fn uri_scheme(s: String) -> bool {
         return false
     }
     while i < size(s) {
-        if byte(s, i) <= 32 || byte(s, i) == 60 || byte(s, i) == 62 {
+        if s[i] <= 32 || s[i] == 60 || s[i] == 62 {
             return false
         }
         i += 1
@@ -1549,43 +1965,48 @@ fn uri_scheme(s: String) -> bool {
     true
 }
 
-fn close_bracket(mut budget: ParseState, mut p: Parser, parent: u64, mut ip: InlineParser) ->
-    Result[(), ParseLimit] {
+fn close_bracket(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], refs: Map[String,
+    Reference]) -> Result[(), ParseLimit] {
     ip.at += 1
     let after = ip.at
     let Some(bracket) = list.pop(mut ip.brackets) else {
-        let text_id_0 = text_node(mut budget, mut p, parent, "]", 9)?
-        inline_source(mut p, text_id_0, ip.runs, after - 1, after)
+        let _ = text_node(mut budget, mut ip, s, segs, after - 1, after)?
         return Ok(())
     }
     if !bracket.active {
-        let text_id_1 = text_node(mut budget, mut p, parent, "]", 9)?
-        inline_source(mut p, text_id_1, ip.runs, after - 1, after)
+        let _ = text_node(mut budget, mut ip, s, segs, after - 1, after)?
         return Ok(())
     }
-    let mut dest = ""
-    let mut title = ""
+    let mut da: u64 = 0
+    let mut db: u64 = 0
+    let mut ta: u64 = 0
+    let mut tb: u64 = 0
     let mut matched = false
-    if byte(ip.source, after) == 40 {
-        if let Some((address, description, end)) = inline_link(ip.source, ip.link_ends, after + 1) {
-            dest = string.from(address)
-            title = string.from(description)
+    if byte(s, after) == 40 && ip.has_links {
+        if let Some((xa, xb, ya, yb, end)) = inline_link(s, ip.base, ip.link_ends, mut ip.extra,
+            after + 1) {
+            da = xa
+            db = xb
+            ta = ya
+            tb = yb
             matched = true
             ip.at = end
         }
     }
-    if !matched {
-        let end = label_end(ip.source, after)
-        let mut label = ""
+    if !matched && ip.has_refs {
+        let end = label_end(s, after)
+        string.clear(mut ip.label)
         if end > after + 2 {
-            label = normalize_label(piece(ip.source, after + 1, end - 1))
+            normalize_label(mut ip.label, list.slice(s, after + 1, end - 1))
         } else if !bracket.bracket_after {
-            label = normalize_label(piece(ip.source, bracket.index + 1, after - 1))
+            normalize_label(mut ip.label, list.slice(s, bracket.index + 1, after - 1))
         }
-        if label != "" {
-            if let Some(definition) = map.get(p.refs, label) {
-                dest = string.from(definition.destination)
-                title = string.from(definition.title)
+        if ip.label != "" {
+            if let Some(definition) = map.get(refs, ip.label) {
+                da = definition.da
+                db = definition.db
+                ta = definition.ta
+                tb = definition.tb
                 matched = true
                 ip.at = if end > after {
                     end
@@ -1599,28 +2020,28 @@ fn close_bracket(mut budget: ParseState, mut p: Parser, parent: u64, mut ip: Inl
         ip.at = after
         // cmark-gfm src/inlines.c:1238-1307: only after ordinary link matching
         // fails, restore the raw label and remove parsed emphasis/link children.
-        let text_id_2 = text_node(mut budget, mut p, parent, "]", 9)?
-        inline_source(mut p, text_id_2, ip.runs, after - 1, after)
+        let _ = text_node(mut budget, mut ip, s, segs, after - 1, after)?
         return Ok(())
     }
-    let id = new_child(mut budget, mut p, parent, if bracket.image {
+    let (_, close_end) = origin(s, segs, ip, after - 1, ip.at)
+    let extent = (ip.nodes[bracket.node].s, close_end)
+    let id = inode(mut budget, mut ip, 0, if bracket.image {
         17
     } else {
         16
-    })?
-    admit(mut budget, 1)?
-    p.sources[id].row.primary = hull(p.sources[bracket.node].row.primary, mapped_origin(ip.runs,
-        after - 1, ip.at))
-    p.nodes[id].info = dest
-    p.nodes[id].title = title
-    let mut current = p.nodes[bracket.node].next
+    }, 0, 0, extent)?
+    ip.nodes[id].ia = da
+    ip.nodes[id].ib = db
+    ip.nodes[id].ta = ta
+    ip.nodes[id].tb = tb
+    let mut current = ip.nodes[bracket.node].next
     while current != 0 && current != id {
-        let next = p.nodes[current].next
-        move_child(mut p, current, id)
+        let next = ip.nodes[current].next
+        move_child(mut ip, current, id)
         current = next
     }
-    process_emphasis(mut budget, mut p, mut ip, bracket.delimiter)?
-    unlink(mut p, bracket.node)
+    process_emphasis(mut budget, mut ip, bracket.delimiter)?
+    unlink(mut ip, bracket.node)
     if !bracket.image {
         let mut i: u64 = 0
         while i < list.len(ip.brackets) {
@@ -1633,152 +2054,185 @@ fn close_bracket(mut budget: ParseState, mut p: Parser, parent: u64, mut ip: Inl
     Ok(())
 }
 
-fn parse_inlines(mut budget: ParseState, mut p: Parser, parent: u64) -> Result[(), ParseLimit] {
-    let source = trim(p.nodes[parent].value)
-    let runs = {
-        let (source_start, source_end) = trim_bounds(p.nodes[parent].value)
-        slice_runs(mut budget, p.sources[parent].runs, source_start, source_end)?
-    }
-    if p.nodes[parent].kind == 1 {
-        p.sources[parent].row.primary = mapped_origin(runs, 0, size(source))
-    }
-    let markers = b"\n`\\*_[]!<&"
-    // A literal run needs neither a delimiter stack nor bracket bookkeeping.
-    if find_any(string.as_bytes(source), markers, 0) == size(source) {
-        if size(source) != 0 {
-            let length = size(source)
-            let text_id_3 = text_node(mut budget, mut p, parent, take source, 9)?
-            inline_source(mut p, text_id_3, runs, 0, length)
+// The first byte at or after `at` that starts an inline construct: one of the bytes
+// `special` marks, which are line feed, `!`, `&`, `*`, `<`, `[` to `]`, `_` and a backtick.
+fn next_special(s: Bytes, special: Bytes, at: u64) -> u64 {
+    let n = size(s)
+    let mut i = at
+    while n - i >= 16 {
+        let chunk: Simd[u8, 16] = list.lanes(s, i)
+        let brackets = simd.lt(simd.wrapping_sub(chunk, simd.splat(91u8)), simd.splat(3u8))
+        let low = simd.lt(simd.wrapping_sub(chunk, simd.splat(95u8)), simd.splat(2u8))
+        let marks = (simd.eq(chunk, simd.splat(10u8)) | simd.eq(chunk, simd.splat(33u8))) |
+            (simd.eq(chunk, simd.splat(38u8)) | simd.eq(chunk, simd.splat(42u8)))
+        let found = simd.bitmask((brackets | low) | (marks | simd.eq(chunk, simd.splat(60u8))))
+        if found != 0 {
+            let offset: u64 = int.widen(int.trailing_zeros(found))
+            return i + offset
         }
-        p.sources[parent].runs = list.new()
-        p.nodes[parent].value = ""
-        return Ok(())
+        i += 16
     }
+    while i < n && special[int.widen(s[i])] == 0 {
+        i += 1
+    }
+    i
+}
+
+// Parses the subject `s`, which holds one of the bytes in `special`, into `ip.nodes`.
+fn parse_inlines(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], refs: Map[String,
+    Reference]) -> Result[(), ParseLimit] {
+    let length = size(s)
+    list.clear(mut ip.nodes)
+    list.push(mut ip.nodes, Inode(kind: 0, parent: 0, first: 0, last: 0, next: 0, prev: 0, a: 0,
+        b: 0, s: 0, e: 0, ia: 0, ib: 0, ta: 0, tb: 0))
+    list.clear(mut ip.delimiters)
+    list.push(mut ip.delimiters, Delimiter(node: 0, marker: 0, count: 0, original: 0, opens: false,
+        closes: false, prev: 0, next: 0))
+    list.clear(mut ip.brackets)
+    ip.at = 0
+    ip.top = 0
     admit(mut budget, 1)?
-    let sentinel = Delimiter(node: 0, marker: 0, count: 0, original: 0, opens: false, closes: false,
-        prev: 0, next: 0)
-    let mut delimiters: List[Delimiter] = list.new()
-    list.push(mut delimiters, sentinel)
-    let ticks = backtick_ends(mut budget, source)?
-    let link_ends = scan_link_ends(mut budget, source)?
-    let mut ip: InlineParser = InlineParser(runs: take runs, source: take source, at: 0,
-        delimiters: take delimiters, top: 0, brackets: list.new(), link_ends: take link_ends)
+    backtick_ends(mut budget, mut ip, s)?
+    scan_link_ends(mut budget, mut ip, s)?
     let mut missing: Inline[bool, 4] =[false; 4]
-    while ip.at < size(ip.source) {
+    while ip.at < length {
         let start = ip.at
-        let c = byte(ip.source, start)
+        let c = s[start]
         if c == 96 {
-            let n = run(ip.source, start, c)
+            let n = run(s, start, c)
             ip.at += n
-            let end = ticks[start]
+            let end = ip.ticks[start]
             if end != 0 {
-                let mut value = replace_newlines(piece(ip.source, ip.at, end))
-                if size(value) >= 2 && byte(value, 0) == 32 && byte(value, size(value) - 1) == 32 &&
-                    run(value, 0, 32) < size(value) {
-                    value = piece(value, 1, size(value) - 1)
+                let mut lo = ip.at
+                let mut hi = end
+                let first = s[lo]
+                let last = s[hi - 1]
+                if hi - lo >= 2 && (first == 32 || first == 10) && (last == 32 || last == 10) {
+                    let mut k = lo
+                    while k < hi && (s[k] == 32 || s[k] == 10) {
+                        k += 1
+                    }
+                    if k < hi {
+                        lo += 1
+                        hi -= 1
+                    }
                 }
-                let text_id_5 = text_node(mut budget, mut p, parent, take value, 12)?
-                inline_source(mut p, text_id_5, ip.runs, start, end + n)
+                let mut a = ip.base + lo
+                let mut b = ip.base + hi
+                if list.find_byte(s, lo, hi, 10) != None {
+                    a = EXTRA + list.len(ip.extra)
+                    for k in lo .. hi {
+                        list.push(mut ip.extra, if s[k] == 10 {
+                            32u8
+                        } else {
+                            s[k]
+                        })
+                    }
+                    b = EXTRA + list.len(ip.extra)
+                }
+                let extent = origin(s, segs, ip, start, end + n)
+                let _ = inode(mut budget, mut ip, 0, 12, a, b, extent)?
                 ip.at = end + n
             } else {
-                let text_id_6 = text_node(mut budget, mut p, parent, piece(ip.source, start, ip.at),
-                    9)?
-                inline_source(mut p, text_id_6, ip.runs, start, ip.at)
+                let _ = text_node(mut budget, mut ip, s, segs, start, start + n)?
             }
             continue
         }
         if c == 92 {
-            let next = byte(ip.source, start + 1)
+            let next = byte(s, start + 1)
             if next == 10 {
-                let break_id = new_child(mut budget, mut p, parent, 11)?
-                p.sources[break_id].row.primary = mapped_origin(ip.runs, start, start + 2)
+                let extent = origin(s, segs, ip, start, start + 2)
+                let _ = inode(mut budget, mut ip, 0, 11, 0, 0, extent)?
                 ip.at = start + 2
-                while space(byte(ip.source, ip.at)) {
+                while space(byte(s, ip.at)) {
                     ip.at += 1
                 }
             } else if punctuation(next) {
-                let text_id_7 = text_node(mut budget, mut p, parent, piece(ip.source, start + 1,
-                    start + 2), 9)?
-                inline_source(mut p, text_id_7, ip.runs, start, start + 2)
+                let extent = origin(s, segs, ip, start, start + 2)
+                let a = ip.base + start + 1
+                let _ = inode(mut budget, mut ip, 0, 9, a, a + 1, extent)?
                 ip.at += 2
             } else {
-                let text_id_8 = text_node(mut budget, mut p, parent, "\\", 9)?
-                inline_source(mut p, text_id_8, ip.runs, start, start + 1)
+                let _ = text_node(mut budget, mut ip, s, segs, start, start + 1)?
                 ip.at += 1
             }
             continue
         }
         if c == 10 {
             let mut content_end = start
-            while content_end > 0 && byte(ip.source, content_end - 1) == 32 {
+            while content_end > 0 && s[content_end - 1] == 32 {
                 content_end -= 1
             }
             let hard = start - content_end >= 2
-            let mut break_extent = mapped_origin(ip.runs, start, start + 1)
+            let (line_start, break_end) = origin(s, segs, ip, start, start + 1)
+            let mut break_start = line_start
             if content_end != start {
-                let last = p.nodes[parent].last
-                let trailing = start - content_end
-                let end = size(p.nodes[last].value) - trailing
-                string.truncate(mut p.nodes[last].value, end)
-                let gap = mapped_origin(ip.runs, content_end, start)
-                p.sources[last].row.primary.end = gap.start
+                let last = ip.nodes[0].last
+                let (gap_start, _) = origin(s, segs, ip, content_end, start)
+                ip.nodes[last].b -= start - content_end
+                ip.nodes[last].e = gap_start
                 if hard {
-                    break_extent = hull(gap, break_extent)
+                    break_start = gap_start
                 }
-                if end == 0 {
-                    unlink(mut p, last)
+                if ip.nodes[last].a == ip.nodes[last].b {
+                    unlink(mut ip, last)
                 }
             }
-            let break_id = new_child(mut budget, mut p, parent, if hard {
+            inode(mut budget, mut ip, 0, if hard {
                 11
             } else {
                 10
-            })?
-            p.sources[break_id].row.primary = break_extent
+            }, 0, 0, (break_start, break_end))?
             ip.at += 1
-            while space(byte(ip.source, ip.at)) {
+            while space(byte(s, ip.at)) {
                 ip.at += 1
             }
             continue
         }
         if c == 42 || c == 95 {
-            handle_delimiter(mut budget, mut p, parent, mut ip)?
+            handle_delimiter(mut budget, mut ip, s, segs)?
             continue
         }
-        if p.dialect == Wiki && c == 91 && byte(ip.source, start + 1) == 91 {
-            if let Some((pipe, end)) = wiki_end(ip.source, start + 2) {
+        if ip.wiki && c == 91 && byte(s, start + 1) == 91 {
+            if let Some((pipe, end)) = wiki_end(s, start + 2) {
                 let target_end = if pipe == 0 {
                     end
                 } else {
                     pipe
                 }
-                let target = piece(ip.source, start + 2, target_end)
-                let label = if pipe == 0 {
-                    string.from(target)
+                let label_start = if pipe == 0 {
+                    start + 2
                 } else {
-                    piece(ip.source, pipe + 1, end)
+                    pipe + 1
                 }
-                let id = new_child(mut budget, mut p, parent, 18)?
-                p.nodes[id].info = take target
-                p.nodes[id].title = take label
-                p.sources[id].row.primary = mapped_origin(ip.runs, start, end + 2)
-                p.sources[id].row.target = mapped_origin(ip.runs, start + 2, target_end)
-                if pipe != 0 {
-                    p.sources[id].row.label = mapped_origin(ip.runs, pipe + 1, end)
+                let target = origin(s, segs, ip, start + 2, target_end)
+                let label = origin(s, segs, ip, label_start, end)
+                let extent = origin(s, segs, ip, start, end + 2)
+                let id = inode(mut budget, mut ip, 0, 18, 0, 0, extent)?
+                let (target_from, target_to) = target
+                let (label_from, label_to) = label
+                ip.nodes[id].ia = target_from
+                ip.nodes[id].ib = target_to
+                ip.nodes[id].ta = label_from
+                ip.nodes[id].tb = label_to
+                if label_start < end {
+                    let a = ip.base + label_start
+                    let b = ip.base + end
+                    let _ = inode(mut budget, mut ip, id, 9, a, b, label)?
                 }
                 ip.at = end + 2
                 continue
             }
         }
-        if c == 91 || c == 33 && byte(ip.source, start + 1) == 91 {
+        if c == 91 || c == 33 && byte(s, start + 1) == 91 {
             let image = c == 33
             ip.at += if image {
                 2
             } else {
                 1
             }
-            let id = text_node(mut budget, mut p, parent, piece(ip.source, start, ip.at), 9)?
-            inline_source(mut p, id, ip.runs, start, ip.at)
+            let stop = ip.at
+            let id = text_node(mut budget, mut ip, s, segs, start, stop)?
             let len = list.len(ip.brackets)
             if len != 0 {
                 ip.brackets[len - 1].bracket_after = true
@@ -1796,139 +2250,145 @@ fn parse_inlines(mut budget: ParseState, mut p: Parser, parent: u64) -> Result[(
             continue
         }
         if c == 93 {
-            close_bracket(mut budget, mut p, parent, mut ip)?
+            close_bracket(mut budget, mut ip, s, segs, refs)?
             continue
         }
         if c == 60 {
             let mut end = start + 1
-            while end < size(ip.source) && byte(ip.source, end) != 60 && byte(ip.source, end) !=
-                62 && byte(ip.source, end) != 10 {
+            while end < length && s[end] != 60 && s[end] != 62 && s[end] != 10 {
                 end += 1
             }
-            if byte(ip.source, end) == 62 {
-                let content = piece(ip.source, start + 1, end)
+            if byte(s, end) == 62 {
+                let content = list.slice(s, start + 1, end)
                 let email = email_address(content)
                 if email || uri_scheme(content) {
-                    let value = unescape(content, false)
-                    let id = new_child(mut budget, mut p, parent, 16)?
-                    p.nodes[id].info = if email {
-                        let mut uri = string.from("mailto:")
-                        string.push(mut uri, value)
-                        normalize_uri(uri)
-                    } else {
-                        normalize_uri(value)
+                    let (va, vb) = unescape(list.slice(s, 0, end), ip.base, start + 1, mut ip.extra,
+                        false)
+                    let mut whole = (va, vb)
+                    if email {
+                        let mark = list.len(ip.extra)
+                        list.append(mut ip.extra, string.as_bytes("mailto:"))
+                        if va >= EXTRA {
+                            let decoded_end = vb - EXTRA
+                            for k in va - EXTRA .. decoded_end {
+                                let decoded = ip.extra[k]
+                                list.push(mut ip.extra, decoded)
+                            }
+                        } else {
+                            list.append(mut ip.extra, content)
+                        }
+                        whole = (EXTRA + mark, EXTRA + list.len(ip.extra))
                     }
-                    admit(mut budget, 1)?
-                    p.sources[id].row.primary = mapped_origin(ip.runs, start, end + 1)
-                    let text_id_10 = text_node(mut budget, mut p, id, take value, 9)?
-                    inline_source(mut p, text_id_10, ip.runs, start + 1, end)
+                    let (da, db) = normalize_uri(s, ip.base, whole, mut ip.extra)
+                    let extent = origin(s, segs, ip, start, end + 1)
+                    let id = inode(mut budget, mut ip, 0, 16, 0, 0, extent)?
+                    ip.nodes[id].ia = da
+                    ip.nodes[id].ib = db
+                    let inner = origin(s, segs, ip, start + 1, end)
+                    let _ = inode(mut budget, mut ip, id, 9, va, vb, inner)?
                     ip.at = end + 1
                     continue
                 }
             }
-            let html_end = html_tag_end(ip.source, start, mut missing)
+            let html_end = html_tag_end(s, start, mut missing)
             if html_end > start {
-                let text_id_11 = text_node(mut budget, mut p, parent, piece(ip.source, start,
-                    html_end), 13)?
-                inline_source(mut p, text_id_11, ip.runs, start, html_end)
+                let extent = origin(s, segs, ip, start, html_end)
+                let a = ip.base + start
+                let b = ip.base + html_end
+                let _ = inode(mut budget, mut ip, 0, 13, a, b, extent)?
                 ip.at = html_end
                 continue
             }
         }
         if c == 38 {
-            if let Some((value, end)) = entity(ip.source, start) {
-                let text_id_12 = text_node(mut budget, mut p, parent, string.from(value), 9)?
-                inline_source(mut p, text_id_12, ip.runs, start, end)
+            let mark = list.len(ip.extra)
+            if let Some(end) = entity(s, length, start, mut ip.extra) {
+                let extent = origin(s, segs, ip, start, end)
+                let b = EXTRA + list.len(ip.extra)
+                let _ = inode(mut budget, mut ip, 0, 9, EXTRA + mark, b, extent)?
                 ip.at = end
                 continue
             }
         }
         // Aggregate ordinary text so trailing-space processing sees a complete run.
-        let end = find_any(string.as_bytes(ip.source), markers, start + 1)
-        let text_id_13 = text_node(mut budget, mut p, parent, piece(ip.source, start, end), 9)?
-        inline_source(mut p, text_id_13, ip.runs, start, end)
+        let end = next_special(s, ip.special, start + 1)
+        let _ = text_node(mut budget, mut ip, s, segs, start, end)?
         ip.at = end
     }
-    process_emphasis(mut budget, mut p, mut ip, 0)?
-    p.sources[parent].runs = list.new()
-    p.nodes[parent].value = ""
+    process_emphasis(mut budget, mut ip, 0)?
     Ok(())
 }
 
-fn normalized_line(source: String, begin: u64, end: u64, take prefix: List[u8]) -> String {
-    if list.len(prefix) == 0 {
-        piece(source, begin, end)
+fn fixed(x: u64, content: u64) -> u64 {
+    if x >= EXTRA {
+        x - EXTRA + content
     } else {
-        let mut out = take prefix
-        append(mut out, piece(source, begin, end))
-        finish(take out)
+        x
     }
 }
 
-fn normalized_lines(mut budget: ParseState, source: String) -> Result[List[String], ParseLimit] {
-    let data = string.as_bytes(source)
-    let len = list.len(data)
-    let mut lines: List[String] = list.new()
-    // LF-only input needs no replacement buffer or CRLF state.
-    if find_any(data, b"\x00\r", 0) == len {
-        let mut begin = 0u64
-        while begin < len {
-            let end = find_any(data, b"\n", begin)
-            admit(mut budget, 1)?
-            list.push(mut lines, piece(source, begin, end))
-            if end == len {
-                return Ok(take lines)
-            }
-            begin = end + 1
-        }
-        return Ok(take lines)
-    }
-    let mut prefix: List[u8] = list.new()
-    let mut begin = 0u64
-    let mut at = 0u64
-    while at < len {
-        let end = find_any(data, b"\x00\r\n", at)
-        if end == len {
-            break
-        }
-        let c = data[end]
-        if c == 0 {
-            admit(mut budget, 2)?
-            append(mut prefix, piece(source, begin, end))
-            append(mut prefix, "\u{fffd}")
-            begin = end + 1
-        } else {
-            admit(mut budget, 1)?
-            list.push(mut lines, normalized_line(source, begin, end, take prefix))
-            prefix = list.new()
-            begin = end + 1
-            if c == 13 && begin < len && data[begin] == 10 {
-                begin += 1
-            }
-        }
-        at = begin
-    }
-    if begin < len || list.len(prefix) != 0 {
-        admit(mut budget, 1)?
-        list.push(mut lines, normalized_line(source, begin, len, take prefix))
-    }
-    Ok(take lines)
+fn text_slice(a: u64, b: u64, content: u64) -> Slice {
+    Slice(start: fixed(a, content), end: fixed(b, content))
 }
 
-fn parse_arena(source: String, dialect: Dialect, take maps: List[LineMap],
-    mut budget: ParseState) -> Result[Parser, ParseLimit] {
+fn inline_kind(n: Inode, content: u64) -> Kind {
+    let payload: Kind = match n.kind {
+        9 => Text(text_slice(n.a, n.b, content)),
+        10 => SoftBreak,
+        11 => HardBreak,
+        12 => Code(text_slice(n.a, n.b, content)),
+        13 => HtmlInline(text_slice(n.a, n.b, content)),
+        14 => Emphasis,
+        15 => Strong,
+        16 => Link(text_slice(n.ia, n.ib, content), text_slice(n.ta, n.tb, content)),
+        17 => Image(text_slice(n.ia, n.ib, content), text_slice(n.ta, n.tb, content)),
+        _ => Wikilink(Span(start: n.ia, end: n.ib), Span(start: n.ta, end: n.tb)),
+    }
+    payload
+}
+
+// An open node while the tree is built: its index and its last child so far.
+type Frame {
+    block: u64,
+    node: u64,
+    tail: u64,
+}
+
+// Makes node `n`, which is about to be pushed, the next child of the innermost open node.
+fn attach(mut nodes: List[Node], mut stack: List[Frame], n: u64) {
+    let top = list.len(stack) - 1
+    let tail = stack[top].tail
+    if tail == 0 {
+        nodes[stack[top].node].first = n
+    } else {
+        nodes[tail].next = n
+    }
+    stack[top].tail = n
+}
+
+fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[Tree, ParseLimit] {
+    let length = size(data)
     admit(mut budget, 1)?
-    let mut sources: List[EntrySource] = list.new()
-    admit(mut budget, 2)?
-    list.push(mut sources, empty_source())
-    let mut entries: List[Entry] = list.new()
-    list.push(mut entries, entry(0))
+    // The lists that grow with the source are sized for dense Markdown at the start, so
+    // that they are not copied as they grow. A refused reservation leaves ordinary growth.
+    let mut blocks: List[Block] = list.new()
+    let _ = list.try_reserve(mut blocks, length / 16 + 1)
+    let mut root = block(0)
+    root.start = 0
+    root.end = thin(length)
+    list.push(mut blocks, root)
+    let mut segs: List[Seg] = list.new()
+    let _ = list.try_reserve(mut segs, length / 8 + 1)
+    let mut leaves: Bytes = list.new()
+    let _ = list.try_reserve(mut leaves, length + length / 8)
     let mut p = Parser(
-        sources: take sources,
-        maps: take maps,
-        nodes: take entries,
+        blocks: take blocks,
+        segs: take segs,
+        text: take leaves,
+        extra: list.new(),
         tip: 0,
-        line: "",
+        ls: 0,
+        term: 0,
         offset: 0,
         column: 0,
         nonspace: 0,
@@ -1941,269 +2401,269 @@ fn parse_arena(source: String, dialect: Dialect, take maps: List[LineMap],
         closed: true,
         line_number: 0,
         refs: map.new(),
-        dialect,
+        has_refs: false,
+        label: string.new(),
     )
-    let lines = normalized_lines(mut budget, source)?
-    for line in lines {
-        incorporate(mut budget, mut p, string.from(line))?
+    let mut begin = 0u64
+    // Line ends are found sixteen bytes at a time. `marks` has a bit for each one at or
+    // after `begin` in the sixteen bytes from `marked`, and `scanned` is where the next
+    // sixteen start.
+    let mut marks: u64 = 0
+    let mut marked: u64 = 0
+    let mut scanned: u64 = 0
+    while begin < length {
+        let mut end = length
+        loop {
+            if marks != 0 {
+                let bit: u64 = int.widen(int.trailing_zeros(marks))
+                end = marked + bit
+                marks = marks & (marks - 1)
+                break
+            }
+            if length - scanned < 16 {
+                let mut i = if scanned > begin {
+                    scanned
+                } else {
+                    begin
+                }
+                while i < length && data[i] != 10 && data[i] != 13 {
+                    i += 1
+                }
+                end = i
+                scanned = if i < length {
+                    i + 1
+                } else {
+                    length
+                }
+                break
+            }
+            let chunk: Simd[u8, 16] = list.lanes(data, scanned)
+            marks = simd.bitmask(simd.eq(chunk, simd.splat(10u8)) | simd.eq(chunk, simd.splat(
+                13u8)))
+            marked = scanned
+            scanned += 16
+            if begin > marked {
+                // The line feed of a CRLF that the last line ended with.
+                marks = marks >> (begin - marked) << (begin - marked)
+            }
+        }
+        let mut next = end
+        if end < length {
+            next = end + 1
+            if data[end] == 13 && next < length && data[next] == 10 {
+                if marks != 0 {
+                    let bit: u64 = int.widen(int.trailing_zeros(marks))
+                    if marked + bit == next {
+                        marks = marks & (marks - 1)
+                    }
+                }
+                next += 1
+            }
+        }
+        admit(mut budget, 1)?
+        p.ls = begin
+        p.term = next
+        incorporate(mut budget, mut p, list.slice(data, begin, end))?
+        begin = next
     }
     while p.tip != 0 {
         let close_id = p.tip
         let close_line = p.line_number
         finish_at(mut budget, close_id, close_line, mut p)?
     }
-    let count = list.len(p.nodes)
-    let mut empty_id: u64 = 1
-    while empty_id < count {
-        if p.nodes[empty_id].kind == 1 && p.nodes[empty_id].value == "" {
-            unlink(mut p, empty_id)
-        }
-        empty_id += 1
+    let content = list.len(p.text)
+    let mut special: Bytes = list.new()
+    list.fill(mut special, 256, 0u8)
+    for marker in string.as_bytes("\n`\\*_[]!<&") {
+        special[int.widen(marker)] = 1
     }
-    let mut id: u64 = 1
-    while id < count {
-        if p.nodes[id].kind == 1 || p.nodes[id].kind == 2 {
-            parse_inlines(mut budget, mut p, id)?
-        }
-        id += 1
-    }
-    Ok(take p)
-}
-
-type SourceSpan {
-    tag: u8,
-    start: u64,
-    end: u64,
-}
-
-type EntrySource {
-    row: SourceRow,
-    runs: List[SourceSpan],
-}
-
-type LineMap {
-    runs: List[SourceSpan],
-    terminator: SourceSpan,
-}
-
-fn empty_source() -> EntrySource {
-    EntrySource(row: SourceRow(primary: absent_span(1), target: absent_span(1), label: absent_span(
-        1)), runs: list.new())
-}
-
-// Internal rows use only scalar fields. Public origin enums are decoded at
-// the view boundary, so ordinary parsing does not register their variant graph.
-fn cover(a: u64, b: u64) -> SourceSpan {
-    SourceSpan(tag: 0, start: a, end: b)
-}
-
-fn absent_span(tag: u8) -> SourceSpan {
-    SourceSpan(tag: tag, start: 0, end: 0)
-}
-
-fn hull(a: SourceSpan, b: SourceSpan) -> SourceSpan {
-    if a.tag == 0 && b.tag == 0 {
-        cover(if a.start < b.start {
-            a.start
-        } else {
-            b.start
-        }, if a.end > b.end {
-            a.end
-        } else {
-            b.end
-        })
-    } else if b.tag == 0 {
-        b
-    } else {
-        a
-    }
-}
-
-// Index by normalized byte. A rewritten UTF-8 scalar or a partially
-// consumed tab can give several normalized bytes the same original extent.
-fn mapped_origin(runs: List[SourceSpan], a: u64, b: u64) -> SourceSpan {
-    if a < b {
-        return cover(runs[a].start, runs[b - 1].end)
-    }
-    if a > 0 && a <= list.len(runs) {
-        let end = runs[a - 1].end
-        return cover(end, end)
-    }
-    if a == 0 && list.len(runs) != 0 {
-        let start = runs[0].start
-        return cover(start, start)
-    }
-    absent_span(1)
-}
-
-fn slice_runs(mut budget: ParseState, runs: List[SourceSpan], a: u64, b: u64) -> Result[List[
-    SourceSpan], ParseLimit] {
-    admit(mut budget, b - a)?
-    let mut out: List[SourceSpan] = list.with_capacity(b - a)
-    list.append(mut out, list.slice(runs, a, b))
-    Ok(take out)
-}
-
-fn trim_bounds(source: String) -> (u64, u64) {
-    let mut a = 0u64
-    let mut b = size(source)
-    while a < b && (space(byte(source, a)) || byte(source, a) == 10 || byte(source, a) == 13) {
-        a += 1
-    }
-    while b > a && (space(byte(source, b - 1)) || byte(source, b - 1) == 10 || byte(source, b -
-        1) == 13) {
-        b -= 1
-    }
-    (a, b)
-}
-
-// Called before normalization, preserving CRLF width and NUL rewrite atoms.
-fn source_index(mut budget: ParseState, source: String) -> Result[List[LineMap], ParseLimit] {
-    let mut maps: List[LineMap] = list.new()
-    let mut begin = 0u64
-    while true {
-        let mut end = begin
-        while end < size(source) && byte(source, end) != 10 && byte(source, end) != 13 {
-            end += 1
-        }
-        let mut next = end
-        if next < size(source) {
-            next += 1
-            if byte(source, end) == 13 && byte(source, next) == 10 {
-                next += 1
+    let mut ip = Ip(
+        nodes: list.new(),
+        extra: replace(mut p.extra, list.new()),
+        delimiters: list.new(),
+        brackets: list.new(),
+        ticks: list.new(),
+        next_run: list.new(),
+        runs: list.new(),
+        longest_run: 0,
+        link_ends: list.new(),
+        label: replace(mut p.label, string.new()),
+        special: take special,
+        has_ticks: false,
+        has_links: false,
+        has_refs: p.has_refs,
+        wiki: dialect == Wiki,
+        at: 0,
+        top: 0,
+        base: 0,
+        seg_lo: 0,
+        seg_hi: 0,
+    )
+    let mut nodes: List[Node] = list.new()
+    // A block is a node, and a line of content is about a text and a break.
+    let _ = list.try_reserve(mut nodes, list.len(p.blocks) + 2 * list.len(p.segs))
+    let mut stack: List[Frame] = list.new()
+    let mut headings: List[(u64, u64)] = list.new()
+    let count = list.len(p.blocks)
+    for id in 0u64 .. count {
+        let blk = p.blocks[id]
+        if id != 0 {
+            // A paragraph that held only link reference definitions.
+            if blk.kind == 1 && wide(blk.a) == wide(blk.b) {
+                continue
+            }
+            while stack[list.len(stack) - 1].block != wide(blk.parent) {
+                let _ = list.pop(mut stack)
             }
         }
-        if begin == size(source) {
-            break
-        }
-        let mut runs: List[SourceSpan] = list.new()
-        for at in begin .. end {
-            let width = if byte(source, at) == 0 {
-                3u64
+        let n = list.len(nodes)
+        let kind: Kind = match blk.kind {
+            0 => Document,
+            1 => Paragraph,
+            2 => Heading(wide(blk.number), Span(start: wide(blk.start), end: length)),
+            3 => BlockQuote,
+            4 => ListBlock(blk.flag, wide(blk.number), blk.tight),
+            5 => Item,
+            6 => CodeBlock(Slice(start: wide(blk.a), end: wide(blk.b)), if blk.decoded {
+                Slice(start: wide(blk.ia) + content, end: wide(blk.ib) + content)
             } else {
-                1u64
+                Slice(start: wide(blk.ia), end: wide(blk.ib))
+            }),
+            7 => HtmlBlock(Slice(start: wide(blk.a), end: wide(blk.b))),
+            _ => ThematicBreak,
+        }
+        if blk.kind == 2 {
+            while list.len(headings) > 0 {
+                let (previous, previous_level) = headings[list.len(headings) - 1]
+                if previous_level < wide(blk.number) {
+                    break
+                }
+                let _ = list.pop(mut headings)
+                nodes[previous].kind = Heading(previous_level, Span(
+                    start: nodes[previous].span.start, end: wide(blk.start)))
             }
-            admit(mut budget, width)?
-            for _ in 0u64 .. width {
-                list.push(mut runs, cover(at, at + 1))
+            list.push(mut headings, (n, wide(blk.number)))
+        }
+        if id != 0 {
+            attach(mut nodes, mut stack, n)
+        }
+        list.push(mut nodes, Node(kind, span: Span(start: wide(blk.start), end: wide(blk.end)),
+            first: 0, next: 0))
+        list.push(mut stack, Frame(block: id, node: n, tail: 0))
+        if blk.kind != 1 && blk.kind != 2 {
+            continue
+        }
+        let (lo, hi) = trim_range(p.text, wide(blk.a), wide(blk.b))
+        if lo == hi {
+            continue
+        }
+        let s = list.slice(p.text, lo, hi)
+        let subject = hi - lo
+        ip.base = lo
+        ip.seg_lo = wide(blk.seg)
+        ip.seg_hi = wide(blk.seg) + wide(blk.segs)
+        let (whole_start, whole_end) = origin(s, p.segs, ip, 0, subject)
+        if blk.kind == 1 {
+            nodes[n].span = Span(start: whole_start, end: whole_end)
+        }
+        // A literal run needs neither a delimiter stack nor bracket bookkeeping.
+        if next_special(s, ip.special, 0) == subject {
+            if wide(blk.depth) + 1 > budget.nesting {
+                return Error(Nesting)
+            }
+            admit(mut budget, 1)?
+            nodes[n].first = n + 1
+            list.push(mut nodes, Node(kind: Text(Slice(start: lo, end: hi)), span: Span(
+                start: whole_start, end: whole_end), first: 0, next: 0))
+            continue
+        }
+        parse_inlines(mut budget, mut ip, s, p.segs, p.refs)?
+        let mut cur = ip.nodes[0].first
+        let mut depth = wide(blk.depth) + 1
+        while cur != 0 {
+            if depth > budget.nesting {
+                return Error(Nesting)
+            }
+            let nd = ip.nodes[cur]
+            let tail = stack[list.len(stack) - 1].tail
+            let mut merged = false
+            if nd.kind == 9 && tail != 0 {
+                // Text that continues its sibling in both the text and the source is one node.
+                let prior = nodes[tail].kind
+                if let Text(before) = prior {
+                    if before.end == fixed(nd.a, content) && nodes[tail].span.end == nd.s {
+                        nodes[tail].kind = Text(Slice(start: before.start, end: fixed(nd.b,
+                            content)))
+                        nodes[tail].span.end = nd.e
+                        merged = true
+                    }
+                }
+            }
+            if !merged {
+                let at = list.len(nodes)
+                attach(mut nodes, mut stack, at)
+                list.push(mut nodes, Node(kind: inline_kind(nd, content), span: Span(start: nd.s,
+                    end: nd.e), first: 0, next: 0))
+                if nd.first != 0 {
+                    list.push(mut stack, Frame(block: ABSENT, node: at, tail: 0))
+                    cur = nd.first
+                    depth += 1
+                    continue
+                }
+            }
+            while cur != 0 && ip.nodes[cur].next == 0 {
+                cur = ip.nodes[cur].parent
+                if cur != 0 {
+                    let _ = list.pop(mut stack)
+                    depth -= 1
+                }
+            }
+            if cur != 0 {
+                cur = ip.nodes[cur].next
             }
         }
-        admit(mut budget, 1)?
-        list.push(mut maps, LineMap(runs: take runs, terminator: if next > end {
-            cover(end, next)
+    }
+    let mut text = replace(mut p.text, list.new())
+    list.append(mut text, ip.extra)
+    match string.from_utf8(take text) {
+        Ok(valid) => Ok(Tree(nodes: take nodes, text: take valid)),
+        Error(_) => fail("invalid Markdown parser UTF-8"),
+    }
+}
+
+// The offset in the source of offset `pos` in the copy whose NULs became U+FFFD at `nuls`.
+fn unreplaced(nuls: List[u64], pos: u64) -> u64 {
+    let mut lo: u64 = 0
+    let mut hi = list.len(nuls)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if nuls[mid] < pos {
+            lo = mid + 1
         } else {
-            absent_span(1)
-        }))
-        if next == end {
-            break
-        }
-        begin = next
-    }
-    Ok(take maps)
-}
-
-fn append_content(mut budget: ParseState, mut p: Parser, id: u64, a: u64, b: u64) -> Result[(),
-    ParseLimit] {
-    admit(mut budget, b - a)?
-    let line_number = p.line_number - 1
-    list.append(mut p.sources[id].runs, list.slice(p.maps[line_number].runs, a, b))
-    Ok(())
-}
-
-fn content_slice(mut budget: ParseState, mut p: Parser, id: u64, a: u64, b: u64) -> Result[(),
-    ParseLimit] {
-    let runs = slice_runs(mut budget, p.sources[id].runs, a, b)?
-    p.sources[id].runs = take runs
-    Ok(())
-}
-
-fn inline_source(mut p: Parser, id: u64, runs: List[SourceSpan], a: u64, b: u64) {
-    p.sources[id].row.primary = mapped_origin(runs, a, b)
-}
-
-fn entry_kind(n: Entry) -> Kind {
-    let payload: Kind = match n.kind {
-        0 => Document,
-        1 => Paragraph,
-        2 => Heading(n.number),
-        3 => BlockQuote,
-        4 => ListBlock(n.flag, n.number, n.tight),
-        5 => Item,
-        6 => CodeBlock(string.from(n.value), string.from(n.info)),
-        7 => HtmlBlock(string.from(n.value)),
-        8 => ThematicBreak,
-        9 => Text(string.from(n.value)),
-        10 => SoftBreak,
-        11 => HardBreak,
-        12 => Code(string.from(n.value)),
-        13 => HtmlInline(string.from(n.value)),
-        14 => Emphasis,
-        15 => Strong,
-        16 => Link(string.from(n.info), string.from(n.title)),
-        17 => Image(string.from(n.info), string.from(n.title)),
-        _ => Wikilink(string.from(n.info), string.from(n.title)),
-    }
-    take payload
-}
-
-fn extend_blocks(mut p: Parser, id: u64) -> () {
-    if list.len(p.maps) == 0 || p.blank && p.nodes[id].kind != 6 && p.nodes[id].kind != 7 {
-        return
-    }
-    let mut last = size(p.line)
-    let tag = p.nodes[id].kind
-    if tag != 6 && tag != 7 {
-        while last > 0 && space(byte(p.line, last - 1)) {
-            last -= 1
+            hi = mid
         }
     }
-    let mapped = mapped_origin(p.maps[p.line_number - 1].runs, last, last)
-    let endpoint = if last == 0 {
-        let terminator = p.maps[p.line_number - 1].terminator
-        if terminator.tag == 0 {
-            cover(terminator.start, terminator.start)
-        } else {
-            mapped
-        }
-    } else {
-        mapped
-    }
-    include_extent(mut p, id, endpoint)
+    pos - 2 * lo
 }
 
-fn include_extent(mut p: Parser, id: u64, endpoint: SourceSpan) {
-    let mut current = id
-    while current != 0 {
-        let old = p.sources[current].row.primary
-        p.sources[current].row.primary = hull(old, endpoint)
-        current = p.nodes[current].parent
-    }
-}
-
-fn public_span(s: SourceSpan) -> Span {
-    Span(start: s.start, end: s.end)
-}
-
-fn optional_span(s: SourceSpan) -> Option[Span] {
-    if s.tag == 0 {
-        Some(public_span(s))
-    } else {
-        None
-    }
+fn unreplaced_span(nuls: List[u64], span: Span) -> Span {
+    Span(start: unreplaced(nuls, span.start), end: unreplaced(nuls, span.end))
 }
 
 /// Parses Markdown into a flat tree, indexed by first child and next sibling.
 /// Node zero is the document. A zero child or sibling means end of the chain.
-/// Spans are half-open byte offsets in source. Headings carry their section
-/// extent, and wikilinks carry separate target and explicit-label spans.
+/// Spans are half-open byte offsets in source. Node content is a `Slice` of the tree's
+/// `text`, which holds each NUL of the source as U+FFFD. Adjacent literal text is one
+/// `Text` node.
 /// Returns SourceBytes, WorkItems or Nesting when a limit is met. The parser
-/// caps nesting at 128 even when the requested limit is higher.
-/// Alloc: O(source bytes and parser records). May raise Capacity.
+/// caps nesting at 128 even when the requested limit is higher, and returns
+/// SourceBytes for a source of 1 GiB or more under any limit.
+/// Alloc: O(source bytes and nodes), reserved for dense Markdown before parsing. May raise Capacity.
 /// Ex: markdown.parse("# Title", CommonMark, markdown.ParseBudget(source_bytes: 4096, work_items: 16384, nesting: 64)).
-pub fn parse(source: String, dialect: Dialect, limits: ParseBudget) -> Result[List[Node],
-    ParseLimit] {
-    let length = size(source)
-    if length > limits.source_bytes {
+pub fn parse(source: String, dialect: Dialect, limits: ParseBudget) -> Result[Tree, ParseLimit] {
+    let data = string.as_bytes(source)
+    let length = size(data)
+    if length > limits.source_bytes || length >= MAX_SOURCE {
         return Error(SourceBytes)
     }
     let nesting = if limits.nesting < MAX_NESTING {
@@ -2211,118 +2671,53 @@ pub fn parse(source: String, dialect: Dialect, limits: ParseBudget) -> Result[Li
     } else {
         MAX_NESTING
     }
+    if nesting == 0 {
+        return Error(Nesting)
+    }
     let mut budget = ParseState(work: limits.work_items, nesting)
-    admit_nesting(budget, 1)?
-    let maps = source_index(mut budget, source)?
-    let p = parse_arena(source, dialect, take maps, mut budget)?
-    let mut ids: List[u64] = list.new()
-    let mut index: List[u64] = list.new()
-    admit(mut budget, list.len(p.nodes))?
-    list.fill(mut index, list.len(p.nodes), 0)
-    let mut id = 0u64
-    let mut depth = 1u64
-    loop {
-        admit_nesting(budget, depth)?
-        admit(mut budget, 2)?
-        index[id] = list.len(ids)
-        list.push(mut ids, id)
-        if p.nodes[id].first != 0 {
-            id = p.nodes[id].first
-            depth += 1
-        } else {
-            while id != 0 && p.nodes[id].next == 0 {
-                id = p.nodes[id].parent
-                depth -= 1
-            }
-            if id == 0 {
-                break
-            }
-            id = p.nodes[id].next
+    if list.find_byte(data, 0, length, 0) == None {
+        return parse_bytes(mut budget, data, dialect)
+    }
+    // CommonMark reads NUL as U+FFFD. Parse a copy that holds it, then map the spans back.
+    let mut replaced: Bytes = list.new()
+    let mut nuls: List[u64] = list.new()
+    let mut from = 0u64
+    while from < length {
+        let stop = match list.find_byte(data, from, length, 0) {
+            Some(found) => found,
+            None => length,
+        }
+        list.append(mut replaced, list.slice(data, from, stop))
+        if stop < length {
+            admit(mut budget, 1)?
+            list.push(mut nuls, list.len(replaced))
+            list.append(mut replaced, string.as_bytes("\u{fffd}"))
+        }
+        from = stop + 1
+    }
+    let mut tree = parse_bytes(mut budget, replaced, dialect)?
+    for k in 0u64 .. list.len(tree.nodes) {
+        let node = tree.nodes[k]
+        tree.nodes[k].span = unreplaced_span(nuls, node.span)
+        match node.kind {
+            Heading(level, section) => {
+                tree.nodes[k].kind = Heading(level, unreplaced_span(nuls, section))
+            },
+            Wikilink(target, label) => {
+                tree.nodes[k].kind = Wikilink(unreplaced_span(nuls, target), unreplaced_span(nuls,
+                    label))
+            },
+            _ => {},
         }
     }
-    let mut nodes: List[Node] = list.new()
-    let mut headings: List[(u64, u64, u64)] = list.new()
-    for slot in 0u64 .. list.len(ids) {
-        let node_id = ids[slot]
-        let row = p.sources[node_id].row
-        let extent = if node_id == 0 {
-            Span(start: 0, end: length)
-        } else {
-            public_span(row.primary)
-        }
-        if p.nodes[node_id].kind == 2 {
-            let level = p.nodes[node_id].number
-            while list.len(headings) > 0 {
-                let (previous, start, previous_level) = headings[list.len(headings) - 1]
-                if previous_level < level {
-                    break
-                }
-                let _ = list.pop(mut headings)
-                nodes[previous].section = Some(Span(start, end: extent.start))
-            }
-            list.push(mut headings, (slot, extent.start, level))
-        }
-        list.push(mut nodes, Node(
-            kind: entry_kind(p.nodes[node_id]),
-            span: extent,
-            section: None,
-            target: optional_span(row.target),
-            label: optional_span(row.label),
-            first: index[p.nodes[node_id].first],
-            next: index[p.nodes[node_id].next],
-        ))
-    }
-    for (slot, start, _) in headings {
-        nodes[slot].section = Some(Span(start, end: length))
-    }
-    Ok(take nodes)
+    Ok(take tree)
 }
 
-fn alpha_numeric(b: u8) -> bool {
-    int.is_ascii_alpha(b) || int.is_ascii_digit(b)
-}
-
-fn finish(take b: Bytes) -> String {
-    match string.from_utf8(take b) {
-        Ok(s) => take s,
-        Error(_) => fail("invalid Markdown parser UTF-8"),
-    }
-}
-
-fn append(mut out: Bytes, value: String) {
-    list.append(mut out, string.as_bytes(value))
-}
-
-fn find_any(s: Bytes, markers: Bytes, at: u64) -> u64 {
-    let mut end = at
-    while end < list.len(s) {
-        for marker in markers {
-            if s[end] == marker {
-                return end
-            }
-        }
-        end += 1
-    }
-    end
-}
-
-fn replace_newlines(s: String) -> String {
-    let mut out: Bytes = list.new()
-    for b in string.as_bytes(s) {
-        list.push(mut out, if b == 10 {
-            32u8
-        } else {
-            b
-        })
-    }
-    finish(take out)
-}
-
-fn wiki_end(s: String, start: u64) -> Option[(u64, u64)] {
+fn wiki_end(s: Bytes, start: u64) -> Option[(u64, u64)] {
     let mut pipe = 0u64
     let mut at = start
     while at < size(s) {
-        let c = byte(s, at)
+        let c = s[at]
         if c == b'[' || c == 10 {
             return None
         }
@@ -2340,25 +2735,214 @@ fn wiki_end(s: String, start: u64) -> Option[(u64, u64)] {
     None
 }
 
-fn lower_ascii(s: String) -> String {
-    let mut out = string.from(s)
-    string.make_ascii_lower(mut out)
-    take out
+// Match equal-length backtick runs by reading the subject backwards once.
+// Each suffix of a run gets a lookup because an escaped first backtick
+// can leave a shorter opening run to parse.
+fn backtick_ends(mut budget: ParseState, mut ip: Ip, s: Bytes) -> Result[(), ParseLimit] {
+    let length = size(s)
+    let Some(first) = list.find_byte(s, 0, length, 96) else {
+        ip.has_ticks = false
+        return Ok(())
+    }
+    ip.has_ticks = true
+    admit(mut budget, length * 2 + 1)?
+    // `ticks` is read only where a backtick is, and each of those is written below.
+    // `next_run` holds entries from the last subject up to its longest run.
+    if list.len(ip.ticks) < length + 1 {
+        list.fill(mut ip.ticks, length + 1 - list.len(ip.ticks), 0u64)
+        list.fill(mut ip.next_run, length + 1 - list.len(ip.next_run), 0u64)
+    }
+    list.fill_slice(mut ip.next_run, 0, ip.longest_run + 1, 0u64)
+    list.clear(mut ip.runs)
+    let mut from = first
+    let mut longest = 0u64
+    loop {
+        let count = run(s, from, 96)
+        list.push(mut ip.runs, from)
+        list.push(mut ip.runs, from + count)
+        if count > longest {
+            longest = count
+        }
+        let Some(next) = list.find_byte(s, from + count, length, 96) else {
+            break
+        }
+        from = next
+    }
+    ip.longest_run = longest
+    let mut k = list.len(ip.runs)
+    while k != 0 {
+        k -= 2
+        let start = ip.runs[k]
+        let end = ip.runs[k + 1]
+        let mut at = end
+        while at != start {
+            at -= 1
+            ip.ticks[at] = ip.next_run[end - at]
+        }
+        ip.next_run[end - start] = start
+    }
+    Ok(())
 }
 
-fn fold_label(s: String) -> String {
-    let mut out = string.new()
-    let mut at = 0u64
-    while let Some((c, next)) = string.next_scalar(s, at) {
-        at = next
-        let folded = special_fold(c)
-        if folded == "" {
-            string.push_lower(mut out, c)
+// A failed inline link can leave another bracket much later in the same
+// tentative destination. Index the stopping points once so a series of
+// failures cannot rescan a long common suffix.
+type LinkEnds {
+    bare: u64,
+    angle: u64,
+    single_quote: u64,
+    double_quote: u64,
+    paren: u64,
+    spaces: u64,
+}
+
+fn scan_link_ends(mut budget: ParseState, mut ip: Ip, s: Bytes) -> Result[(), ParseLimit] {
+    let Some(first) = find_bytes(s, 0, string.as_bytes("](")) else {
+        ip.has_links = false
+        return Ok(())
+    }
+    ip.has_links = true
+    let length = size(s)
+    let missing = length + 1
+    admit(mut budget, missing)?
+    // Only the entries after the first `](` are read, and each is written below.
+    let last = LinkEnds(
+        bare: length,
+        angle: missing,
+        single_quote: missing,
+        double_quote: missing,
+        paren: missing,
+        spaces: length,
+    )
+    if list.len(ip.link_ends) < missing {
+        list.fill(mut ip.link_ends, missing - list.len(ip.link_ends), last)
+    }
+    ip.link_ends[length] = last
+    let mut at = length
+    while at != first {
+        at -= 1
+        let c = s[at]
+        if c == b'\\' && punctuation(byte(s, at + 1)) {
+            let followed = ip.link_ends[at + 2]
+            ip.link_ends[at] = LinkEnds(
+                bare: followed.bare,
+                angle: followed.angle,
+                single_quote: followed.single_quote,
+                double_quote: followed.double_quote,
+                paren: followed.paren,
+                spaces: at,
+            )
+            continue
+        }
+        let next = ip.link_ends[at + 1]
+        let bare = if c <= 32 || c == 127 || c == b')' {
+            at
+        } else if c == b'(' {
+            let close = next.bare
+            if close < length && s[close] == b')' {
+                ip.link_ends[close + 1].bare
+            } else {
+                missing
+            }
         } else {
-            string.push(mut out, folded)
+            next.bare
+        }
+        let angle = if c == b'>' {
+            at
+        } else if c == b'<' || c == 10 {
+            missing
+        } else {
+            next.angle
+        }
+        let paren = if c == b')' {
+            at
+        } else if c == b'(' {
+            missing
+        } else {
+            next.paren
+        }
+        ip.link_ends[at] = LinkEnds(
+            bare,
+            angle,
+            single_quote: if c == 39 {
+                at
+            } else {
+                next.single_quote
+            },
+            double_quote: if c == b'"' {
+                at
+            } else {
+                next.double_quote
+            },
+            paren,
+            spaces: if space(c) {
+                next.spaces
+            } else {
+                at
+            },
+        )
+    }
+    Ok(())
+}
+
+fn inline_space(s: Bytes, ends: List[LinkEnds], at: u64) -> u64 {
+    let after = ends[at].spaces
+    if byte(s, after) == 10 {
+        ends[after + 1].spaces
+    } else {
+        after
+    }
+}
+
+// An inline link's destination and title text ranges and its end, from after its `(`.
+fn inline_link(s: Bytes, base: u64, ends: List[LinkEnds], mut extra: Bytes, at: u64) -> Option[(u64,
+    u64, u64, u64, u64)] {
+    let length = size(s)
+    let begin = inline_space(s, ends, at)
+    let angle = byte(s, begin) == b'<'
+    let start = if angle {
+        begin + 1
+    } else {
+        begin
+    }
+    let stop = if angle {
+        ends[start].angle
+    } else {
+        ends[start].bare
+    }
+    if stop > length || !angle && start == stop && byte(s, stop) != b')' {
+        return None
+    }
+    let after_dest = if angle {
+        stop + 1
+    } else {
+        stop
+    }
+    let mut next = inline_space(s, ends, after_dest)
+    let mut title_start = next
+    let mut title_end = next
+    if next > after_dest && next < length {
+        let quote = s[next]
+        let after_quote = ends[next + 1]
+        let close = match quote {
+            34 => after_quote.double_quote,
+            39 => after_quote.single_quote,
+            40 => after_quote.paren,
+            _ => length + 1,
+        }
+        if close < length {
+            title_start = next + 1
+            title_end = close
+            next = inline_space(s, ends, close + 1)
         }
     }
-    take out
+    if byte(s, next) != b')' {
+        return None
+    }
+    let raw = unescape(list.slice(s, 0, stop), base, start, mut extra, true)
+    let (da, db) = normalize_uri(s, base, raw, mut extra)
+    let (ta, tb) = unescape(list.slice(s, 0, title_end), base, title_start, mut extra, true)
+    Some((da, db, ta, tb, next + 1))
 }
 
 // Case folding mappings that differ from lowercase.
@@ -2823,194 +3407,3 @@ const ENTITY_INDEX: Inline[u64, 2125] =[0, 9, 15, 25, 35, 44, 51, 60, 70, 79, 88
     24152, 24163, 24174, 24184, 24194, 24204, 24215, 24226, 24236, 24245, 24256, 24266, 24274,
     24283, 24290, 24297, 24306, 24314, 24324, 24334, 24342, 24350, 24360, 24370, 24377, 24385,
     24396, 24404, 24413, 24421, 24433, 24443, 24453, 24461]
-
-fn fence_parts(value: String) -> (String, String) {
-    match string.split_once(value, "\n") {
-        Some((info, rest)) => (unescape(trim(info), true), string.from(rest)),
-        None => ("", ""),
-    }
-}
-
-// Match equal-length backtick runs by reading the source backwards once.
-// Each suffix of a run gets a lookup because an escaped first backtick
-// can leave a shorter opening run to parse.
-fn backtick_ends(mut budget: ParseState, source: String) -> Result[List[u64], ParseLimit] {
-    let length = size(source)
-    if string.find(source, 0, "`") == None {
-        return Ok(list.new())
-    }
-    admit(mut budget, length * 2 + 1)?
-    let mut next_run: List[u64] = list.new()
-    let mut result: List[u64] = list.new()
-    list.fill(mut next_run, length + 1, 0u64)
-    list.fill(mut result, length, 0u64)
-    let mut at = length
-    while at != 0 {
-        at -= 1
-        if byte(source, at) != 96 {
-            continue
-        }
-        let end = at + 1
-        let mut count = 1u64
-        result[at] = next_run[count]
-        while at != 0 && byte(source, at - 1) == 96 {
-            at -= 1
-            count += 1
-            result[at] = next_run[count]
-        }
-        next_run[end - at] = at
-    }
-    Ok(take result)
-}
-
-// A failed inline link can leave another bracket much later in the same
-// tentative destination. Index the stopping points once so a series of
-// failures cannot rescan a long common suffix.
-type LinkEnds {
-    bare: u64,
-    angle: u64,
-    single_quote: u64,
-    double_quote: u64,
-    paren: u64,
-    spaces: u64,
-}
-
-fn scan_link_ends(mut budget: ParseState, source: String) -> Result[List[LinkEnds], ParseLimit] {
-    if string.find(source, 0, "](") == None {
-        return Ok(list.new())
-    }
-    let length = size(source)
-    let missing = length + 1
-    admit(mut budget, missing)?
-    let mut ends: List[LinkEnds] = list.new()
-    list.fill(mut ends, missing, LinkEnds(
-        bare: length,
-        angle: missing,
-        single_quote: missing,
-        double_quote: missing,
-        paren: missing,
-        spaces: length,
-    ))
-    let mut at = length
-    while at != 0 {
-        at -= 1
-        let c = byte(source, at)
-        if c == b'\\' && punctuation(byte(source, at + 1)) {
-            let followed = ends[at + 2]
-            ends[at] = LinkEnds(
-                bare: followed.bare,
-                angle: followed.angle,
-                single_quote: followed.single_quote,
-                double_quote: followed.double_quote,
-                paren: followed.paren,
-                spaces: at,
-            )
-            continue
-        }
-        let next = ends[at + 1]
-        let bare = if c <= 32 || c == 127 || c == b')' {
-            at
-        } else if c == b'(' {
-            let close = next.bare
-            if close < length && byte(source, close) == b')' {
-                ends[close + 1].bare
-            } else {
-                missing
-            }
-        } else {
-            next.bare
-        }
-        let angle = if c == b'>' {
-            at
-        } else if c == b'<' || c == 10 {
-            missing
-        } else {
-            next.angle
-        }
-        let paren = if c == b')' {
-            at
-        } else if c == b'(' {
-            missing
-        } else {
-            next.paren
-        }
-        ends[at] = LinkEnds(
-            bare,
-            angle,
-            single_quote: if c == 39 {
-                at
-            } else {
-                next.single_quote
-            },
-            double_quote: if c == b'"' {
-                at
-            } else {
-                next.double_quote
-            },
-            paren,
-            spaces: if space(c) {
-                next.spaces
-            } else {
-                at
-            },
-        )
-    }
-    Ok(take ends)
-}
-
-fn inline_space(s: String, ends: List[LinkEnds], at: u64) -> u64 {
-    let after = ends[at].spaces
-    if byte(s, after) == 10 {
-        ends[after + 1].spaces
-    } else {
-        after
-    }
-}
-
-fn inline_link(s: String, ends: List[LinkEnds], at: u64) -> Option[(String, String, u64)] {
-    let length = size(s)
-    let begin = inline_space(s, ends, at)
-    let angle = byte(s, begin) == b'<'
-    let start = if angle {
-        begin + 1
-    } else {
-        begin
-    }
-    let stop = if angle {
-        ends[start].angle
-    } else {
-        ends[start].bare
-    }
-    if stop > length || !angle && start == stop && byte(s, stop) != b')' {
-        return None
-    }
-    let after_dest = if angle {
-        stop + 1
-    } else {
-        stop
-    }
-    let mut next = inline_space(s, ends, after_dest)
-    let mut title_start = next
-    let mut title_end = next
-    if next > after_dest && next < length {
-        let quote = byte(s, next)
-        let after_quote = ends[next + 1]
-        let close = match quote {
-            34 => after_quote.double_quote,
-            39 => after_quote.single_quote,
-            40 => after_quote.paren,
-            _ => length + 1,
-        }
-        if close < length {
-            title_start = next + 1
-            title_end = close
-            next = inline_space(s, ends, close + 1)
-        }
-    }
-    if byte(s, next) != b')' {
-        return None
-    }
-    let address = normalize_uri(unescape(string.slice(s, start, stop), true))
-    let title = unescape(string.slice(s, title_start, title_end), true)
-    Some((take address, take title, next + 1))
-}

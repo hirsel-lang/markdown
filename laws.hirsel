@@ -10,14 +10,14 @@ fn test_budget() -> markdown.ParseBudget {
 }
 
 fn renders(source: String, html: String) -> bool {
-    let Ok(nodes) = markdown.parse(source, CommonMark, test_budget()) else {
+    let Ok(tree) = markdown.parse(source, CommonMark, test_budget()) else {
         return false
     }
-    if !spans_valid(source, nodes) {
+    if !spans_valid(source, tree.nodes) {
         return false
     }
     let mut out: Bytes = list.new()
-    if let Error(_) = markdown.render(mut out, nodes, Trusted) {
+    if let Error(_) = markdown.render(mut out, tree, Trusted) {
         return false
     }
     out == string.as_bytes(html)
@@ -27,38 +27,38 @@ fn slice_is(source: String, span: markdown.Span, expected: String) -> bool {
     string.slice(source, span.start, span.end) == expected
 }
 
+// The label of a wikilink is its one child, a `Text` node.
+fn labelled(tree: markdown.Tree, wiki: markdown.Node, expected: String) -> bool {
+    if wiki.first == 0 {
+        return false
+    }
+    match tree.nodes[wiki.first].kind {
+        Text(at) => string.slice(tree.text, at.start, at.end) == expected,
+        _ => false,
+    }
+}
+
 fn wiki_spans() -> bool {
     let source = "# Hé\r\n\r\n[[Té|💡]] and [[Next]]\r\n\r\n## Sub\r\n\r\n# End\r\n"
-    let Ok(nodes) = markdown.parse(source, Wiki, test_budget()) else {
+    let Ok(tree) = markdown.parse(source, Wiki, test_budget()) else {
         return false
     }
-    let heading = nodes[nodes[0].first]
-    let paragraph = nodes[heading.next]
-    let sub = nodes[paragraph.next]
-    let last = nodes[sub.next]
-    let wiki = nodes[paragraph.first]
-    let other = nodes[nodes[wiki.next].next]
-    if let Wikilink(target, label) = wiki.kind {
-        if target != "Té" || label != "💡" {
-            return false
-        }
-    } else {
-        return false
-    }
-    if let Wikilink(target, label) = other.kind {
-        if target != "Next" || label != "Next" {
-            return false
-        }
-    } else {
-        return false
-    }
-    heading.span == markdown.Span(start: 0, end: 5) && heading.section == Some(markdown.Span(
-        start: 0, end: last.span.start)) && sub.section == Some(markdown.Span(start: sub.span.start,
-        end: last.span.start)) && last.section == Some(markdown.Span(start: last.span.start,
-        end: string.byte_len(source))) && wiki.span == markdown.Span(start: 9, end: 21) &&
-        wiki.target == Some(markdown.Span(start: 11, end: 14)) && wiki.label == Some(markdown.Span(
-        start: 15, end: 19)) && slice_is(source, other.span, "[[Next]]") && other.target == Some(
-        markdown.Span(start: 28, end: 32)) && other.label == None
+    let heading = tree.nodes[tree.nodes[0].first]
+    let paragraph = tree.nodes[heading.next]
+    let sub = tree.nodes[paragraph.next]
+    let last = tree.nodes[sub.next]
+    let wiki = tree.nodes[paragraph.first]
+    let other = tree.nodes[tree.nodes[wiki.next].next]
+    let end = string.byte_len(source)
+    let sections = heading.kind == Heading(1, markdown.Span(start: 0, end: last.span.start)) &&
+        sub.kind == Heading(2, markdown.Span(start: sub.span.start, end: last.span.start)) &&
+        last.kind == Heading(1, markdown.Span(start: last.span.start, end))
+    sections && heading.span == markdown.Span(start: 0, end: 5) && wiki.span == markdown.Span(
+        start: 9, end: 21) && wiki.kind == Wikilink(markdown.Span(start: 11, end: 14),
+        markdown.Span(start: 15, end: 19)) && labelled(tree, wiki, "💡") && slice_is(source,
+        markdown.Span(start: 11, end: 14), "Té") && slice_is(source, other.span, "[[Next]]") &&
+        other.kind == Wikilink(markdown.Span(start: 28, end: 32), markdown.Span(start: 28,
+        end: 32)) && labelled(tree, other, "Next")
 }
 
 fn refuses_nesting(source: String, depth: u64) -> bool {
@@ -146,12 +146,13 @@ fn spans_valid(source: String, nodes: List[markdown.Node]) -> bool {
 fn reference_span() -> bool {
     // The definition is outside the link's span. Supply it when parsing the slice.
     let source = "[x]\n\n[x]: /url\n"
-    let Ok(nodes) = markdown.parse(source, CommonMark, test_budget()) else {
+    let Ok(tree) = markdown.parse(source, CommonMark, test_budget()) else {
         return false
     }
-    let link = nodes[nodes[nodes[0].first].first]
+    let link = tree.nodes[tree.nodes[tree.nodes[0].first].first]
     if let Link(destination, _) = link.kind {
-        if destination != "/url" || link.span != markdown.Span(start: 0, end: 3) {
+        if string.slice(tree.text, destination.start, destination.end) != "/url" || link.span !=
+            markdown.Span(start: 0, end: 3) {
             return false
         }
     } else {
@@ -821,11 +822,11 @@ fn omit_is_safe(html: Bytes) -> Result[(), String] {
 }
 
 fn safe_in(source: String, dialect: markdown.Dialect) -> Result[(), String] {
-    let Ok(nodes) = markdown.parse(source, dialect, test_budget()) else {
+    let Ok(tree) = markdown.parse(source, dialect, test_budget()) else {
         return Ok(())
     }
     let mut out: Bytes = list.new()
-    if let Error(_) = markdown.render(mut out, nodes, Omit) {
+    if let Error(_) = markdown.render(mut out, tree, Omit) {
         return Error("a parsed tree was refused")
     }
     omit_is_safe(out)
@@ -1036,7 +1037,7 @@ fn renders_to(mut bad: String, source: String, policy: markdown.RawHtml, want: S
     list.append(mut expected, b"seed<")
     list.append(mut expected, string.as_bytes(want))
     let ok = match markdown.parse(source, CommonMark, test_budget()) {
-        Ok(nodes) => match markdown.render(mut out, nodes, policy) {
+        Ok(tree) => match markdown.render(mut out, tree, policy) {
             Ok(_) => out == expected,
             Error(_) => false,
         },
@@ -1051,8 +1052,7 @@ fn renders_to(mut bad: String, source: String, policy: markdown.RawHtml, want: S
 }
 
 fn leaf(take kind: markdown.Kind, first: u64, next: u64) -> markdown.Node {
-    markdown.Node(kind: take kind, span: markdown.Span(start: 0, end: 0), section: None,
-        target: None, label: None, first, next)
+    markdown.Node(kind: take kind, span: markdown.Span(start: 0, end: 0), first, next)
 }
 
 // A refused tree leaves `out` as it was, after text was already written for it.
@@ -1060,7 +1060,8 @@ fn refusal(mut bad: String, label: String, take nodes: List[markdown.Node],
     want: markdown.RenderError) {
     let mut out: Bytes = list.new()
     list.append(mut out, b"seed<")
-    let ok = match markdown.render(mut out, nodes, Omit) {
+    let tree = markdown.Tree(nodes: take nodes, text: "ab")
+    let ok = match markdown.render(mut out, tree, Omit) {
         Ok(_) => false,
         Error(e) => e == want && out == b"seed<",
     }
@@ -1098,8 +1099,8 @@ fn exact_output() -> Result[(), ()] {
         "<p><a href=\"javascript:alert(1)\">x</a> <b></p>\n")
     let mut back: List[markdown.Node] = list.new()
     list.push(mut back, leaf(Document, 1, 0))
-    list.push(mut back, leaf(Text("a"), 0, 2))
-    list.push(mut back, leaf(Text("b"), 0, 1))
+    list.push(mut back, leaf(Text(markdown.Slice(start: 0, end: 1)), 0, 2))
+    list.push(mut back, leaf(Text(markdown.Slice(start: 1, end: 2)), 0, 1))
     refusal(mut bad, "a sibling that points back", take back, TreeOrder)
     let mut past: List[markdown.Node] = list.new()
     list.push(mut past, leaf(Document, 1, 0))
@@ -1108,9 +1109,14 @@ fn exact_output() -> Result[(), ()] {
     refusal(mut bad, "an empty list", list.new(), TreeOrder)
     let mut seventh: List[markdown.Node] = list.new()
     list.push(mut seventh, leaf(Document, 1, 0))
-    list.push(mut seventh, leaf(Text("a"), 0, 2))
-    list.push(mut seventh, leaf(Heading(7), 0, 0))
+    list.push(mut seventh, leaf(Text(markdown.Slice(start: 0, end: 1)), 0, 2))
+    list.push(mut seventh, leaf(Heading(7, markdown.Span(start: 0, end: 0)), 0, 0))
     refusal(mut bad, "a seventh heading level", take seventh, HeadingLevel)
+    let mut outside: List[markdown.Node] = list.new()
+    list.push(mut outside, leaf(Document, 1, 0))
+    list.push(mut outside, leaf(Text(markdown.Slice(start: 0, end: 1)), 0, 2))
+    list.push(mut outside, leaf(Code(markdown.Slice(start: 1, end: 3)), 0, 0))
+    refusal(mut bad, "a slice past the end of the text", take outside, TextRange)
     if bad != "" {
         let mut report = string.from("rendered bytes differ from the hand-derived ones:")
         string.push(mut report, bad)

@@ -3,33 +3,41 @@
 A CommonMark 0.31.2 parser and HTML renderer for Hirsel. The package is
 `hirsel.ai/markdown@1`: pure Hirsel, `authority: []`, and it depends on `std@1` only.
 
-The parser returns a tree of nodes with byte spans into your source. The renderer writes
-that tree as HTML into a buffer you own, and is safe for Markdown you did not write.
+The parser returns a tree of nodes with byte spans into your source and the text they
+hold. The renderer writes that tree as HTML into a buffer you own, and is safe for
+Markdown you did not write.
 
 ## Parsing
 
 ```hirsel
 let budget = markdown.ParseBudget(source_bytes: 65536, work_items: 1048576, nesting: 128)
-let nodes = markdown.parse(source, CommonMark, budget)?
-let mut id = nodes[0].first
+let tree = markdown.parse(source, CommonMark, budget)?
+let mut id = tree.nodes[0].first
 while id != 0 {
-    let node = nodes[id]
-    if let Heading(level) = node.kind {
-        let text = string.slice(source, node.span.start, node.span.end)
-        // ...
+    let node = tree.nodes[id]
+    match node.kind {
+        Heading(level, section) => {
+            let written = string.slice(source, node.span.start, node.span.end)
+            // ...
+        },
+        CodeBlock(code, info) => {
+            let literal = string.slice(tree.text, code.start, code.end)
+            // ...
+        },
+        _ => {},
     }
     id = node.next
 }
 ```
 
-`markdown.parse(source, dialect, budget)` returns `Result[List[markdown.Node],
+`markdown.parse(source, dialect, budget)` returns `Result[markdown.Tree,
 markdown.ParseLimit]`. Pass `CommonMark` for the standard grammar or `Wiki` to also
 recognize `[[target]]` and `[[target|label]]` in inline content.
 
 ## The tree
 
-The result is a flat tree of `Node` records in document order. Node zero is the
-document. Follow `first` to its first child, then `next` to each sibling. A zero child or
+The result is a `Tree`: `nodes`, a flat tree of `Node` records in document order, and
+`text`, one `String` that holds the content of every node. Node zero is the document. Follow `first` to its first child, then `next` to each sibling. A zero child or
 sibling ends that chain.
 
 Each node's `span` is a half-open byte range in the original UTF-8 source. Ranges include
@@ -38,28 +46,37 @@ intervening container markers and line endings. A reference link spans its use. 
 definition can be elsewhere in the document, so parsing the use by itself may produce
 text.
 
-A heading's `section` starts at the heading and ends at the next heading of the same or a
-higher rank, or at the end of the source. For a wikilink, `target` and `label` cover only
-the bytes between the delimiters. Without a pipe the displayed label equals the target
-and the label span is `None`. The target must be nonempty. A wikilink stays on one line,
-and its target and label are literal strings.
+A node's content is in its `Kind` as a `Slice`, a half-open byte range of `tree.text`: the
+literal of `Text`, `Code`, `HtmlInline`, `HtmlBlock` and `CodeBlock`, a code block's info
+string, and the destination and title of `Link` and `Image`. The content is decoded:
+entities and backslash escapes are resolved and destinations are percent-encoded. No
+node owns a string, so a tree is two allocations. Literal text that is adjacent in the
+source is one `Text` node.
+
+`Heading(level, section)` holds the source span of its section, which starts at the
+heading and ends at the next heading of the same or a higher rank, or at the end of the
+source. `Wikilink(target, label)` holds the source spans of the bytes between the
+delimiters. Without a pipe the label span is the target span. The label is also the
+wikilink's one child, a `Text` node. The target must be nonempty. A wikilink stays on one
+line, and its target and label are literal strings.
 
 ## Limits
 
 The caller sets `ParseBudget.source_bytes`, `work_items` and `nesting`. Nesting counts
 the document at depth one. The parser caps it at 128. The result is `Error(SourceBytes)`,
-`Error(WorkItems)` or `Error(Nesting)` if parsing exceeds a budget. Allocations also
-follow the caller's memory limit.
+`Error(WorkItems)` or `Error(Nesting)` if parsing exceeds a budget. A source of 1 GiB or
+more is `Error(SourceBytes)` under any budget, because the parser stores offsets in 32
+bits. Allocations also follow the caller's memory limit.
 
 ## Rendering
 
 ```hirsel
-let nodes = markdown.parse(source, CommonMark, budget)?
+let tree = markdown.parse(source, CommonMark, budget)?
 let mut out: Bytes = list.new()
-markdown.render(mut out, nodes, Omit)?
+markdown.render(mut out, tree, Omit)?
 ```
 
-`markdown.render(mut out, nodes, policy)` appends the HTML of a parsed tree to `out` and
+`markdown.render(mut out, tree, policy)` appends the HTML of a parsed tree to `out` and
 returns `Result[(), markdown.RenderError]`. It follows the CommonMark reference renderer:
 all 652 spec examples render to the spec's HTML byte for byte. It builds no `String`; text
 is escaped straight into `out`. A wikilink renders as its label text, since the renderer
@@ -92,7 +109,7 @@ The destination rule is the `SafeUrl` rule of
 [`hirsel.ai/html@1`](https://github.com/hirsel-lang/html): besides the scheme, it refuses
 `http:` and `https:` without `//host`, `//` without a host, and `&` before the first `/`,
 `?` or `#`. `data:` URLs are refused for images too. The guarantee holds for any
-`List[Node]`, not only for a tree from `parse`.
+`Tree`, not only for one from `parse`.
 
 It does not make a destination trustworthy: `https://evil.example/` is written. A `class`
 on `code` is `language-` and the first word of a fence's info string, which is the
@@ -100,9 +117,9 @@ author's text.
 
 ### Refusals
 
-`render` returns `Error(TreeOrder)` for an empty list or one whose child and sibling
-indices do not follow document order, and `Error(HeadingLevel)` for a heading level
-outside 1 to 6. A tree from `parse` is never refused. After an error `out` is back at its
+`render` returns `Error(TreeOrder)` for an empty node list or one whose child and sibling
+indices do not follow document order, `Error(HeadingLevel)` for a heading level outside 1
+to 6, and `Error(TextRange)` for a slice that is not a range of the tree's text. A tree from `parse` is never refused. After an error `out` is back at its
 entry length.
 
 ## Laws
