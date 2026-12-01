@@ -1,0 +1,401 @@
+// HTML rendering of a parsed tree, after the CommonMark 0.31.2 reference renderer
+// (commonmark.js lib/render/html.js; each rule below names its spec section).
+/// What the renderer does with raw HTML and with link and image destinations.
+/// `Omit`: for Markdown you did not write. Raw HTML blocks and inline tags render as nothing,
+/// and a destination that is not relative, `http`, `https`, `mailto` or `tel` renders as an
+/// empty `href` or `src`.
+/// `Trusted`: for Markdown you wrote. Raw HTML and every destination are written as the
+/// CommonMark spec says, so the output can hold any element, attribute and script.
+pub type RawHtml: key = Omit | Trusted
+
+/// Why a render appended nothing.
+/// `TreeOrder`: `nodes` is empty, or a child or sibling index does not follow document
+/// order, which every tree from `parse` does.
+/// `HeadingLevel`: a heading's level is outside 1 to 6.
+pub type RenderError: key = TreeOrder | HeadingLevel
+
+// Spec 6.2 and the reference renderer's escapeXml: `&`, `<`, `>` and `"` are written as
+// references in text, code and attribute values alike. Every one is at most `>`, so one
+// comparison passes ordinary text.
+fn push_escaped(mut out: Bytes, raw: Bytes) {
+    let n = list.len(raw)
+    let mut from: u64 = 0
+    for k in 0u64 .. n {
+        let c = raw[k]
+        if c <= b'>' && (c == b'&' || c == b'<' || c == b'>' || c == b'"') {
+            list.append(mut out, list.slice(raw, from, k))
+            if c == b'&' {
+                list.append(mut out, b"&amp;")
+            } else if c == b'<' {
+                list.append(mut out, b"&lt;")
+            } else if c == b'>' {
+                list.append(mut out, b"&gt;")
+            } else {
+                list.append(mut out, b"&quot;")
+            }
+            from = k + 1
+        }
+    }
+    list.append(mut out, list.slice(raw, from, n))
+}
+
+fn push_decimal(mut out: Bytes, n: u64) {
+    let mut digits: Inline[u8, 64] =[0; 64]
+    let start = int.radix_digits(n, 10, mut digits)
+    list.reserve(mut out, 64 - start)
+    let _ = bytebuf.append_inline(mut out, digits, start, 64)
+}
+
+// The reference renderer's `cr`: a block starts on its own line. `base` is where this
+// render's output starts, which counts as the start of a line.
+fn fresh_line(mut out: Bytes, base: u64) {
+    let n = list.len(out)
+    if n != base && out[n - 1] != b'\n' {
+        list.push(mut out, b'\n')
+    }
+}
+
+fn scheme_is(raw: Bytes, len: u64, word: Bytes) -> bool {
+    if len != list.len(word) {
+        return false
+    }
+    for k in 0u64 .. len {
+        let c = raw[k]
+        let lower = if c >= b'A' && c <= b'Z' {
+            c + 32u8
+        } else {
+            c
+        }
+        if lower != word[k] {
+            return false
+        }
+    }
+    true
+}
+
+// `raw[at ..]` starts an authority with a host: `//` and then a byte that ends no part.
+fn names_host(raw: Bytes, at: u64) -> bool {
+    at + 2 < list.len(raw) && raw[at] == b'/' && raw[at + 1] == b'/' && raw[at + 2] != b'/' &&
+        raw[at + 2] != b'?' && raw[at + 2] != b'#'
+}
+
+// The `SafeUrl` rule of hirsel.ai/html@1 (`html.url`), on a destination the parser has
+// already percent-encoded (spec 6.3, the reference parser's normalizeURI). Safe: relative,
+// or `http` or `https` with `//host`, or `mailto`, or `tel`. Refused, as there: a control
+// character, a space or a backslash (a browser drops or rewrites them before it reads the
+// scheme), `&` before the first `/`, `?` or `#`, and `//` without a host.
+fn safe_destination(raw: Bytes) -> bool {
+    let n = list.len(raw)
+    for k in 0u64 .. n {
+        let c = raw[k]
+        if c <= 0x20u8 || c == 0x7fu8 || c == b'\\' {
+            return false
+        }
+        if c == 0xc2u8 && k + 1 < n && raw[k + 1] < 0xa0u8 {
+            return false
+        }
+    }
+    for k in 0u64 .. n {
+        let c = raw[k]
+        if c == b'/' || c == b'?' || c == b'#' {
+            break
+        }
+        if c == b'&' {
+            return false
+        }
+        if c == b':' {
+            if scheme_is(raw, k, b"http") || scheme_is(raw, k, b"https") {
+                return names_host(raw, k + 1)
+            }
+            return scheme_is(raw, k, b"mailto") || scheme_is(raw, k, b"tel")
+        }
+    }
+    if n >= 2 && raw[0] == b'/' && raw[1] == b'/' {
+        return names_host(raw, 0)
+    }
+    true
+}
+
+fn push_destination(mut out: Bytes, address: String, policy: RawHtml) {
+    let raw = string.as_bytes(address)
+    if policy == Trusted || safe_destination(raw) {
+        push_escaped(mut out, raw)
+    }
+}
+
+// Spec 6.3: a title is the link's `title` attribute, and an empty one writes no attribute.
+fn push_title(mut out: Bytes, title: String) {
+    if title != "" {
+        list.append(mut out, b" title=\"")
+        push_escaped(mut out, string.as_bytes(title))
+        list.push(mut out, b'"')
+    }
+}
+
+// Spec 6.4: an image's `alt` is the plain string content of its description. Text and code
+// are written escaped and a line break as a line feed. Raw HTML is escaped text under
+// `Trusted` (cmark's rule) and nothing under `Omit`.
+fn push_alt(mut out: Bytes, kind: Kind, policy: RawHtml) {
+    match kind {
+        Text(s) => push_escaped(mut out, string.as_bytes(s)),
+        Code(s) => push_escaped(mut out, string.as_bytes(s)),
+        Wikilink(_, label) => push_escaped(mut out, string.as_bytes(label)),
+        HtmlInline(s) => {
+            if policy == Trusted {
+                push_escaped(mut out, string.as_bytes(s))
+            }
+        },
+        SoftBreak => list.push(mut out, b'\n'),
+        HardBreak => list.push(mut out, b'\n'),
+        _ => {},
+    }
+}
+
+// Writes what precedes the node's children. Ok(true): the node is an image, and its
+// children are its `alt`.
+fn open_node(mut out: Bytes, base: u64, kind: Kind, tight: bool, policy: RawHtml) -> Result[bool,
+    RenderError] {
+    match kind {
+        Document => {},
+        // Spec 6.9: text is written escaped.
+        Text(s) => push_escaped(mut out, string.as_bytes(s)),
+        // Spec 6.6: raw HTML is written as it is in the source.
+        HtmlInline(s) => {
+            if policy == Trusted {
+                list.append(mut out, string.as_bytes(s))
+            }
+        },
+        // Spec 4.6: an HTML block is written as it is in the source, on its own lines.
+        HtmlBlock(s) => {
+            if policy == Trusted {
+                fresh_line(mut out, base)
+                list.append(mut out, string.as_bytes(s))
+                fresh_line(mut out, base)
+            }
+        },
+        // Spec 6.1.
+        Code(s) => {
+            list.append(mut out, b"<code>")
+            push_escaped(mut out, string.as_bytes(s))
+            list.append(mut out, b"</code>")
+        },
+        // Spec 6.8: a soft break may be a line ending, and the reference renderer writes one.
+        SoftBreak => list.push(mut out, b'\n'),
+        // Spec 6.7.
+        HardBreak => list.append(mut out, b"<br />\n"),
+        // Spec 4.1.
+        ThematicBreak => {
+            fresh_line(mut out, base)
+            list.append(mut out, b"<hr />\n")
+        },
+        // Spec 4.8, and 5.3: a paragraph in a tight list has no `<p>`.
+        Paragraph => {
+            if !tight {
+                fresh_line(mut out, base)
+                list.append(mut out, b"<p>")
+            }
+        },
+        // Spec 4.2 and 4.3.
+        Heading(level) => {
+            if level < 1 || level > 6 {
+                return Error(HeadingLevel)
+            }
+            fresh_line(mut out, base)
+            list.append(mut out, b"<h")
+            list.push(mut out, b'0' + int.narrow(level))
+            list.push(mut out, b'>')
+        },
+        // Spec 5.1.
+        BlockQuote => {
+            fresh_line(mut out, base)
+            list.append(mut out, b"<blockquote>\n")
+        },
+        // Spec 5.3: an ordered list that does not start at 1 carries `start`.
+        ListBlock(ordered, start, _) => {
+            fresh_line(mut out, base)
+            if ordered {
+                list.append(mut out, b"<ol")
+                if start != 1 {
+                    list.append(mut out, b" start=\"")
+                    push_decimal(mut out, start)
+                    list.push(mut out, b'"')
+                }
+                list.append(mut out, b">\n")
+            } else {
+                list.append(mut out, b"<ul>\n")
+            }
+        },
+        // Spec 5.2.
+        Item => list.append(mut out, b"<li>"),
+        // Spec 4.4 and 4.5: the first word of the info string is the `language-` class.
+        CodeBlock(s, info) => {
+            fresh_line(mut out, base)
+            list.append(mut out, b"<pre><code")
+            let b = string.as_bytes(info)
+            let mut end = 0u64
+            while end < list.len(b) && b[end] != 9 && b[end] != 10 && b[end] != 12 && b[end] !=
+                13 && b[end] != 32 {
+                end += 1
+            }
+            if end != 0 {
+                list.append(mut out, b" class=\"language-")
+                push_escaped(mut out, list.slice(b, 0, end))
+                list.push(mut out, b'"')
+            }
+            list.push(mut out, b'>')
+            push_escaped(mut out, string.as_bytes(s))
+            list.append(mut out, b"</code></pre>\n")
+        },
+        // Spec 6.3 and 6.5.
+        Link(address, title) => {
+            list.append(mut out, b"<a href=\"")
+            push_destination(mut out, address, policy)
+            list.push(mut out, b'"')
+            push_title(mut out, title)
+            list.push(mut out, b'>')
+        },
+        // Spec 6.4.
+        Image(address, _) => {
+            list.append(mut out, b"<img src=\"")
+            push_destination(mut out, address, policy)
+            list.append(mut out, b"\" alt=\"")
+            return Ok(true)
+        },
+        // Spec 6.2.
+        Emphasis => list.append(mut out, b"<em>"),
+        Strong => list.append(mut out, b"<strong>"),
+        // A wikilink has no destination the renderer could know. Its label is text.
+        Wikilink(_, label) => push_escaped(mut out, string.as_bytes(label)),
+    }
+    Ok(false)
+}
+
+// Writes what follows the node's children.
+fn close_node(mut out: Bytes, base: u64, kind: Kind, tight: bool) {
+    match kind {
+        Paragraph => {
+            if !tight {
+                list.append(mut out, b"</p>\n")
+            }
+        },
+        Heading(level) => {
+            list.append(mut out, b"</h")
+            list.push(mut out, b'0' + int.narrow(level))
+            list.append(mut out, b">\n")
+        },
+        BlockQuote => {
+            fresh_line(mut out, base)
+            list.append(mut out, b"</blockquote>\n")
+        },
+        ListBlock(ordered, _, _) => {
+            fresh_line(mut out, base)
+            if ordered {
+                list.append(mut out, b"</ol>\n")
+            } else {
+                list.append(mut out, b"</ul>\n")
+            }
+        },
+        Item => list.append(mut out, b"</li>\n"),
+        Link(_, _) => list.append(mut out, b"</a>"),
+        Image(_, title) => {
+            list.push(mut out, b'"')
+            push_title(mut out, title)
+            list.append(mut out, b" />")
+        },
+        Emphasis => list.append(mut out, b"</em>"),
+        Strong => list.append(mut out, b"</strong>"),
+        _ => {},
+    }
+}
+
+fn walk(mut out: Bytes, base: u64, nodes: List[Node], policy: RawHtml) -> Result[(), RenderError] {
+    let n = list.len(nodes)
+    if n == 0 {
+        return Error(TreeOrder)
+    }
+    // Each open ancestor, as its index doubled plus the `tight` it was given.
+    let mut open: List[u64] = list.new()
+    let mut id: u64 = 0
+    // Spec 5.3: `tight` holds for the children of an item of a tight list.
+    let mut tight = false
+    // The outermost open image, whose descendants are its `alt`. Zero: none.
+    let mut image: u64 = 0
+    loop {
+        let node = nodes[id]
+        if image != 0 {
+            push_alt(mut out, node.kind, policy)
+        } else if open_node(mut out, base, node.kind, tight, policy)? {
+            image = id
+        }
+        let mut child_tight = false
+        match node.kind {
+            ListBlock(_, _, list_tight) => {
+                child_tight = list_tight
+            },
+            Item => {
+                child_tight = tight
+            },
+            _ => {},
+        }
+        let mut target = node.first
+        if target != 0 {
+            list.push(mut open, id * 2 + if tight {
+                1
+            } else {
+                0
+            })
+            tight = child_tight
+        } else {
+            if image == 0 {
+                close_node(mut out, base, node.kind, tight)
+            } else if image == id {
+                close_node(mut out, base, node.kind, tight)
+                image = 0
+            }
+            target = node.next
+            while target == 0 {
+                let Some(frame) = list.pop(mut open) else {
+                    return Ok(())
+                }
+                let parent = frame / 2
+                tight = frame % 2 == 1
+                if image == 0 {
+                    close_node(mut out, base, nodes[parent].kind, tight)
+                } else if image == parent {
+                    close_node(mut out, base, nodes[parent].kind, tight)
+                    image = 0
+                }
+                target = nodes[parent].next
+            }
+        }
+        // A tree from `parse` is in document order, so every step moves forward. This also
+        // bounds the walk for any other list.
+        if target <= id || target >= n {
+            return Error(TreeOrder)
+        }
+        id = target
+    }
+    Ok(())
+}
+
+/// Appends the HTML of a tree from `parse` to `out`, following the CommonMark 0.31.2
+/// reference renderer. `policy` is required: `Omit` for Markdown you did not write, `Trusted`
+/// for Markdown you wrote.
+/// Under `Omit` the output holds only the elements `p`, `h1` to `h6`, `blockquote`, `ul`,
+/// `ol`, `li`, `pre`, `code`, `hr`, `br`, `a`, `img`, `em` and `strong`, only the
+/// attributes `href`, `title`, `src`, `alt`, `class` and `start`, and no `href` or `src`
+/// other than a relative, `http`, `https`, `mailto` or `tel` URL or the empty string. That
+/// holds for any `nodes`, not only a tree `parse` returns.
+/// Wikilinks render as their label text.
+/// Returns TreeOrder or HeadingLevel when `nodes` is not a tree `parse` returns. A failure leaves
+/// `out` at its entry length.
+/// Alloc: the appended HTML in `out`, and one word per nesting level. May raise Capacity.
+/// Ex: markdown.render(mut out, nodes, Omit).
+pub fn render(mut out: Bytes, nodes: List[Node], policy: RawHtml) -> Result[(), RenderError] {
+    let base = list.len(out)
+    let done = walk(mut out, base, nodes, policy)
+    if let Error(_) = done {
+        list.truncate(mut out, base)
+    }
+    done
+}

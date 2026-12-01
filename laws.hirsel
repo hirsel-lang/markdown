@@ -1,190 +1,10 @@
-// Laws for hirsel.ai/markdown. The oracle for the CommonMark examples is the upstream
-// commonmark-spec 0.31.2 spec.json: each example's AST is rendered and compared with the
-// example's HTML. The span, wiki and limit expectations are derived by hand.
-//
-// The CommonMark oracle compares the AST's rendering with upstream example HTML.
-// This renderer emits raw HTML and is only for the trusted spec fixtures.
-fn escape(mut out: String, s: String) {
-    let mut at = 0u64
-    while let Some((c, next)) = string.next_scalar(s, at) {
-        at = next
-        match c {
-            '&' => string.push(mut out, "&amp;"),
-            '<' => string.push(mut out, "&lt;"),
-            '>' => string.push(mut out, "&gt;"),
-            '"' => string.push(mut out, "&quot;"),
-            _ => string.push_char(mut out, c),
-        }
-    }
-}
-
-fn line_ended(out: String) -> bool {
-    let b = string.as_bytes(out)
-    let n = list.len(b)
-    n == 0 || b[n - 1] == 10
-}
-
-fn line(mut out: String) {
-    if !line_ended(out) {
-        string.push_char(mut out, '\n')
-    }
-}
-
-fn render_children(nodes: List[markdown.Node], first: u64, tight: bool, mut out: String) {
-    let mut id = first
-    while id != 0 {
-        render_node(nodes, id, tight, mut out)
-        id = nodes[id].next
-    }
-}
-
-fn image_alt(nodes: List[markdown.Node], first: u64, mut out: String) {
-    let mut child = first
-    while child != 0 {
-        match nodes[child].kind {
-            Text(s) => escape(mut out, s),
-            Code(s) => escape(mut out, s),
-            SoftBreak => string.push_char(mut out, '\n'),
-            HardBreak => string.push_char(mut out, '\n'),
-            _ => image_alt(nodes, nodes[child].first, mut out),
-        }
-        child = nodes[child].next
-    }
-}
-
-fn title_attr(mut out: String, title: String) {
-    if title != "" {
-        string.push(mut out, " title=\"")
-        escape(mut out, title)
-        string.push_char(mut out, '"')
-    }
-}
-
-fn render_node(nodes: List[markdown.Node], id: u64, tight: bool, mut out: String) {
-    let node = nodes[id]
-    match node.kind {
-        Document => render_children(nodes, node.first, false, mut out),
-        Text(s) => escape(mut out, s),
-        HtmlInline(s) => string.push(mut out, s),
-        HtmlBlock(s) => {
-            line(mut out)
-            string.push(mut out, s)
-            line(mut out)
-        },
-        Code(s) => {
-            string.push(mut out, "<code>")
-            escape(mut out, s)
-            string.push(mut out, "</code>")
-        },
-        SoftBreak => string.push_char(mut out, '\n'),
-        HardBreak => string.push(mut out, "<br />\n"),
-        ThematicBreak => {
-            line(mut out)
-            string.push(mut out, "<hr />\n")
-        },
-        Paragraph => {
-            if !tight {
-                line(mut out)
-                string.push(mut out, "<p>")
-            }
-            render_children(nodes, node.first, false, mut out)
-            if !tight {
-                string.push(mut out, "</p>\n")
-            }
-        },
-        Heading(level) => {
-            line(mut out)
-            string.push(mut out, "<h")
-            string.push_u64(mut out, level)
-            string.push_char(mut out, '>')
-            render_children(nodes, node.first, false, mut out)
-            string.push(mut out, "</h")
-            string.push_u64(mut out, level)
-            string.push(mut out, ">\n")
-        },
-        BlockQuote => {
-            line(mut out)
-            string.push(mut out, "<blockquote>\n")
-            render_children(nodes, node.first, false, mut out)
-            line(mut out)
-            string.push(mut out, "</blockquote>\n")
-        },
-        ListBlock(ordered, start, list_tight) => {
-            line(mut out)
-            if ordered {
-                string.push(mut out, "<ol")
-                if start != 1 {
-                    string.push(mut out, " start=\"")
-                    string.push_u64(mut out, start)
-                    string.push_char(mut out, '"')
-                }
-                string.push(mut out, ">\n")
-            } else {
-                string.push(mut out, "<ul>\n")
-            }
-            render_children(nodes, node.first, list_tight, mut out)
-            line(mut out)
-            string.push(mut out, if ordered {
-                "</ol>\n"
-            } else {
-                "</ul>\n"
-            })
-        },
-        Item => {
-            string.push(mut out, "<li>")
-            render_children(nodes, node.first, tight, mut out)
-            string.push(mut out, "</li>\n")
-        },
-        CodeBlock(s, info) => {
-            line(mut out)
-            string.push(mut out, "<pre><code")
-            let b = string.as_bytes(info)
-            let mut end = 0u64
-            while end < list.len(b) && b[end] != 9 && b[end] != 10 && b[end] != 12 && b[end] !=
-                13 && b[end] != 32 {
-                end += 1
-            }
-            if end != 0 {
-                string.push(mut out, " class=\"language-")
-                escape(mut out, string.slice(info, 0, end))
-                string.push_char(mut out, '"')
-            }
-            string.push_char(mut out, '>')
-            escape(mut out, s)
-            string.push(mut out, "</code></pre>\n")
-        },
-        Link(dest, title) => {
-            string.push(mut out, "<a href=\"")
-            escape(mut out, dest)
-            string.push_char(mut out, '"')
-            title_attr(mut out, title)
-            string.push_char(mut out, '>')
-            render_children(nodes, node.first, false, mut out)
-            string.push(mut out, "</a>")
-        },
-        Image(dest, title) => {
-            string.push(mut out, "<img src=\"")
-            escape(mut out, dest)
-            string.push(mut out, "\" alt=\"")
-            image_alt(nodes, node.first, mut out)
-            string.push_char(mut out, '"')
-            title_attr(mut out, title)
-            string.push(mut out, " />")
-        },
-        Emphasis => {
-            string.push(mut out, "<em>")
-            render_children(nodes, node.first, false, mut out)
-            string.push(mut out, "</em>")
-        },
-        Strong => {
-            string.push(mut out, "<strong>")
-            render_children(nodes, node.first, false, mut out)
-            string.push(mut out, "</strong>")
-        },
-        Wikilink(_, label) => escape(mut out, label),
-    }
-}
-
+// Laws for hirsel.ai/markdown. No expected value here comes from the package. The oracle for
+// the CommonMark examples is the upstream commonmark-spec 0.31.2 spec.json: each example is
+// parsed and rendered, and the bytes are compared with the example's HTML. The comparison
+// is exact, which is stricter than the spec's own test normalization. The oracle for the
+// `Omit` policy is an HTML tokenizer written from the WHATWG states (HTML 13.2.5) and the
+// scheme rule of the WHATWG URL parser, both as in the laws of hirsel.ai/html. The span,
+// wiki, limit and exact-output expectations are derived by hand.
 fn test_budget() -> markdown.ParseBudget {
     markdown.ParseBudget(source_bytes: 65536, work_items: 1048576, nesting: 128)
 }
@@ -196,9 +16,11 @@ fn renders(source: String, html: String) -> bool {
     if !spans_valid(source, nodes) {
         return false
     }
-    let mut out = string.new()
-    render_node(nodes, 0, false, mut out)
-    out == html
+    let mut out: Bytes = list.new()
+    if let Error(_) = markdown.render(mut out, nodes, Trusted) {
+        return false
+    }
+    out == string.as_bytes(html)
 }
 
 fn slice_is(source: String, span: markdown.Span, expected: String) -> bool {
@@ -347,8 +169,958 @@ fn holds(ok: bool, take why: String) -> Result[(), ()] {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------
+// Bytes
+fn space(c: u8) -> bool {
+    c == b'\t' || c == b'\n' || c == 0x0cu8 || c == b' '
+}
+
+fn alpha(c: u8) -> bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z')
+}
+
+fn digit(c: u8) -> bool {
+    c >= b'0' && c <= b'9'
+}
+
+fn small(c: u8) -> u8 {
+    if c >= b'A' && c <= b'Z' {
+        c + 32u8
+    } else {
+        c
+    }
+}
+
+fn digit_value(c: u8, base: u64) -> Option[u64] {
+    if digit(c) {
+        let value: u64 = int.widen(c - b'0')
+        return Some(value)
+    }
+    if base == 16 && small(c) >= b'a' && small(c) <= b'f' {
+        let value: u64 = int.widen(small(c) - b'a')
+        return Some(value + 10)
+    }
+    None
+}
+
+fn low(v: u64) -> u8 {
+    int.narrow(v)
+}
+
+fn utf8(mut out: Bytes, code: u64) {
+    if code < 0x80 {
+        list.push(mut out, low(code))
+    } else if code < 0x800 {
+        list.push(mut out, low(0xc0 | (code >> 6)))
+        list.push(mut out, low(0x80 | (code & 0x3f)))
+    } else if code < 0x10000 {
+        list.push(mut out, low(0xe0 | (code >> 12)))
+        list.push(mut out, low(0x80 | ((code >> 6) & 0x3f)))
+        list.push(mut out, low(0x80 | (code & 0x3f)))
+    } else {
+        list.push(mut out, low(0xf0 | (code >> 18)))
+        list.push(mut out, low(0x80 | ((code >> 12) & 0x3f)))
+        list.push(mut out, low(0x80 | ((code >> 6) & 0x3f)))
+        list.push(mut out, low(0x80 | (code & 0x3f)))
+    }
+}
+
+fn starts(src: Bytes, at: u64, word: String) -> bool {
+    let w = string.as_bytes(word)
+    let n = list.len(w)
+    if at + n > list.len(src) {
+        return false
+    }
+    for k in 0u64 .. n {
+        if src[at + k] != w[k] {
+            return false
+        }
+    }
+    true
+}
+
+// As `starts`, with `word` in lowercase and `src` in either case.
+fn starts_folded(src: Bytes, at: u64, word: Bytes) -> bool {
+    let n = list.len(word)
+    if at + n > list.len(src) {
+        return false
+    }
+    for k in 0u64 .. n {
+        if small(src[at + k]) != word[k] {
+            return false
+        }
+    }
+    true
+}
+
+fn word_is(raw: Bytes, word: String) -> bool {
+    raw == string.as_bytes(word)
+}
+
+// ---------------------------------------------------------------------------------------
+// HTML tokenizer (WHATWG HTML 13.2.5)
+// What a browser reads as markup: every tag with its attributes, values decoded, and a count
+// of everything else that is not text (comments, declarations, processing instructions and
+// a tag the input ends inside).
+type Tag {
+    name: Bytes,
+    closing: bool,
+    names: List[Bytes],
+    values: List[Bytes]
+}
+
+type Doc {
+    tags: List[Tag],
+    other: u64
+}
+
+type State = Data | TagOpen | EndTagOpen | TagName | BeforeName | AttrName | AfterName | BeforeValue
+    | Quoted(u8) | Unquoted | AfterQuoted | SelfClosing
+
+type Lexer {
+    doc: Doc,
+    tag: Tag,
+    attr: Bytes,
+    value: Bytes,
+    pending: bool,
+    raw: Bytes,
+    state: State
+}
+
+// 13.2.3.5: CR LF and a lone CR reach the tokenizer as LF.
+fn newlines(src: Bytes) -> Bytes {
+    let n = list.len(src)
+    let mut out: Bytes = list.new()
+    let mut k: u64 = 0
+    while k < n {
+        if src[k] == b'\r' {
+            list.push(mut out, b'\n')
+            if k + 1 < n && src[k + 1] == b'\n' {
+                k += 1
+            }
+        } else {
+            list.push(mut out, src[k])
+        }
+        k += 1
+    }
+    out
+}
+
+// The named references this oracle knows, longest spelling first. The full table has 2231
+// names; a name outside this list is read as text, which is how a browser reads an
+// unknown name.
+fn ref_name(k: u64) -> String {
+    match k {
+        0 => "amp;",
+        1 => "lt;",
+        2 => "gt;",
+        3 => "quot;",
+        4 => "apos;",
+        5 => "nbsp;",
+        6 => "colon;",
+        7 => "Tab;",
+        8 => "NewLine;",
+        9 => "AMP;",
+        10 => "LT;",
+        11 => "GT;",
+        12 => "QUOT;",
+        13 => "amp",
+        14 => "lt",
+        15 => "gt",
+        16 => "quot",
+        17 => "nbsp",
+        18 => "AMP",
+        19 => "LT",
+        20 => "GT",
+        _ => "QUOT",
+    }
+}
+
+fn ref_code(k: u64) -> u64 {
+    match k {
+        0 => 38,
+        1 => 60,
+        2 => 62,
+        3 => 34,
+        4 => 39,
+        5 => 160,
+        6 => 58,
+        7 => 9,
+        8 => 10,
+        9 => 38,
+        10 => 60,
+        11 => 62,
+        12 => 34,
+        13 => 38,
+        14 => 60,
+        15 => 62,
+        16 => 34,
+        17 => 160,
+        18 => 38,
+        19 => 60,
+        20 => 62,
+        _ => 34,
+    }
+}
+
+// 13.2.5.72 to 13.2.5.80. `amp` is the index of `&`. Appends what the reference decodes to
+// and returns the index after it. The remapping of 0x80 to 0x9F through windows-1252 is
+// left out: those references still decode to something that is not the input.
+fn reference(src: Bytes, amp: u64, mut into: Bytes, in_value: bool) -> u64 {
+    let n = list.len(src)
+    let mut j = amp + 1
+    if j < n && src[j] == b'#' {
+        j += 1
+        let mut base: u64 = 10
+        if j < n && (src[j] == b'x' || src[j] == b'X') {
+            base = 16
+            j += 1
+        }
+        let first = j
+        let mut code: u64 = 0
+        while j < n {
+            match digit_value(src[j], base) {
+                Some(d) => {
+                    if code <= 0x10ffff {
+                        code = code * base + d
+                    }
+                    j += 1
+                },
+                None => {
+                    break
+                },
+            }
+        }
+        if j == first {
+            list.append(mut into, list.slice(src, amp, j))
+            return j
+        }
+        if j < n && src[j] == b';' {
+            j += 1
+        }
+        if code == 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) {
+            code = 0xfffd
+        }
+        utf8(mut into, code)
+        return j
+    }
+    for k in 0u64 .. 22 {
+        let word = ref_name(k)
+        if starts(src, j, word) {
+            let after = j + string.byte_len(word)
+            // A legacy name without `;` inside an attribute value is text when `=` or an
+            // alphanumeric follows.
+            let legacy = k >= 13
+            if legacy && in_value && after < n && (src[after] == b'=' || alpha(src[after]) || digit(
+                src[after])) {
+                break
+            }
+            utf8(mut into, ref_code(k))
+            return after
+        }
+    }
+    list.push(mut into, b'&')
+    amp + 1
+}
+
+// 0 for an ordinary element, 1 for RCDATA, 2 for RAWTEXT. Script data is read as RAWTEXT:
+fn raw_kind(tag: Bytes) -> u64 {
+    if starts(tag, 0, "title") && list.len(tag) == 5 || starts(tag, 0, "textarea") && list.len(
+        tag) == 8 {
+        return 1
+    }
+    let n = list.len(tag)
+    if starts(tag, 0, "script") && n == 6 || starts(tag, 0, "style") && n == 5 || starts(tag, 0,
+        "xmp") && n == 3 || starts(tag, 0, "iframe") && n == 6 || starts(tag, 0, "noembed") && n ==
+        7 || starts(tag, 0, "noframes") && n == 8 || starts(tag, 0, "noscript") && n == 8 || starts(
+        tag, 0, "plaintext") && n == 9 {
+        return 2
+    }
+    0
+}
+
+// True when `src` at `at` is the end tag that closes the raw text element `tag`
+// (13.2.5.11, "appropriate end tag token"). Nothing closes `plaintext`.
+fn closes(src: Bytes, at: u64, tag: Bytes) -> bool {
+    let n = list.len(tag)
+    let after = at + 2 + n
+    if n == 9 || after >= list.len(src) || src[at + 1] != b'/' {
+        return false
+    }
+    starts_folded(src, at + 2, tag) && (space(src[after]) || src[after] == b'/' || src[after] ==
+        b'>')
+}
+
+fn past_gt(src: Bytes, from: u64) -> u64 {
+    let n = list.len(src)
+    for k in from .. n {
+        if src[k] == b'>' {
+            return k + 1
+        }
+    }
+    n
+}
+
+// 13.2.5.42 onward. `bang` is the index of `!`. Returns the index after the comment or the
+// 13.2.5.42 onward. `bang` is the index of `!`. Returns the index after the comment or the
+// declaration.
+fn declaration(src: Bytes, bang: u64) -> u64 {
+    let n = list.len(src)
+    if starts(src, bang + 1, "--") {
+        let mut j = bang + 3
+        if j < n && src[j] == b'>' {
+            return j + 1
+        }
+        if starts(src, j, "->") {
+            return j + 2
+        }
+        while j < n {
+            if starts(src, j, "-->") {
+                return j + 3
+            }
+            if starts(src, j, "--!>") {
+                return j + 4
+            }
+            j += 1
+        }
+        return n
+    }
+    past_gt(src, bang)
+}
+
+fn blank_tag() -> Tag {
+    Tag(name: list.new(), closing: false, names: list.new(), values: list.new())
+}
+
+fn attr_done(mut lx: Lexer) {
+    if lx.pending {
+        list.push(mut lx.tag.names, replace(mut lx.attr, list.new()))
+        list.push(mut lx.tag.values, replace(mut lx.value, list.new()))
+        lx.pending = false
+    }
+}
+
+fn attr_starts(mut lx: Lexer) {
+    attr_done(mut lx)
+    lx.pending = true
+    lx.state = AttrName
+}
+
+fn tag_done(mut lx: Lexer) {
+    attr_done(mut lx)
+    lx.state = Data
+    if !lx.tag.closing && raw_kind(lx.tag.name) != 0 {
+        list.clear(mut lx.raw)
+        list.append(mut lx.raw, lx.tag.name)
+    }
+    list.push(mut lx.doc.tags, replace(mut lx.tag, blank_tag()))
+}
+
+fn tokenize(input: Bytes) -> Doc {
+    let src = newlines(input)
+    let n = list.len(src)
+    let mut lx = Lexer(doc: Doc(tags: list.new(), other: 0), tag: blank_tag(), attr: list.new(),
+        value: list.new(), pending: false, raw: list.new(), state: Data)
+    let mut i: u64 = 0
+    while i < n {
+        let c = src[i]
+        let now = lx.state
+        match now {
+            Data => {
+                if list.len(lx.raw) > 0 {
+                    if c == b'<' && closes(src, i, lx.raw) {
+                        list.clear(mut lx.raw)
+                        lx.state = TagOpen
+                    }
+                } else if c == b'<' {
+                    lx.state = TagOpen
+                }
+                i += 1
+            },
+            TagOpen => {
+                if c == b'!' {
+                    lx.doc.other += 1
+                    i = declaration(src, i)
+                    lx.state = Data
+                } else if c == b'/' {
+                    lx.state = EndTagOpen
+                    i += 1
+                } else if alpha(c) {
+                    lx.tag.closing = false
+                    lx.state = TagName
+                } else if c == b'?' {
+                    lx.doc.other += 1
+                    i = past_gt(src, i)
+                    lx.state = Data
+                } else {
+                    lx.state = Data
+                }
+            },
+            EndTagOpen => {
+                if alpha(c) {
+                    lx.tag.closing = true
+                    lx.state = TagName
+                } else if c == b'>' {
+                    lx.state = Data
+                    i += 1
+                } else {
+                    lx.doc.other += 1
+                    i = past_gt(src, i)
+                    lx.state = Data
+                }
+            },
+            TagName => {
+                if space(c) {
+                    lx.state = BeforeName
+                } else if c == b'/' {
+                    lx.state = SelfClosing
+                } else if c == b'>' {
+                    tag_done(mut lx)
+                } else if c == 0u8 {
+                    utf8(mut lx.tag.name, 0xfffd)
+                } else {
+                    list.push(mut lx.tag.name, small(c))
+                }
+                i += 1
+            },
+            BeforeName => {
+                if space(c) {
+                    i += 1
+                } else if c == b'/' || c == b'>' {
+                    lx.state = AfterName
+                } else {
+                    attr_starts(mut lx)
+                    if c == b'=' {
+                        list.push(mut lx.attr, c)
+                        i += 1
+                    }
+                }
+            },
+            AttrName => {
+                if space(c) || c == b'/' || c == b'>' {
+                    lx.state = AfterName
+                } else if c == b'=' {
+                    lx.state = BeforeValue
+                    i += 1
+                } else if c == 0u8 {
+                    utf8(mut lx.attr, 0xfffd)
+                    i += 1
+                } else {
+                    list.push(mut lx.attr, small(c))
+                    i += 1
+                }
+            },
+            AfterName => {
+                if space(c) {
+                    i += 1
+                } else if c == b'/' {
+                    lx.state = SelfClosing
+                    i += 1
+                } else if c == b'=' {
+                    lx.state = BeforeValue
+                    i += 1
+                } else if c == b'>' {
+                    tag_done(mut lx)
+                    i += 1
+                } else {
+                    attr_starts(mut lx)
+                }
+            },
+            BeforeValue => {
+                if space(c) {
+                    i += 1
+                } else if c == b'"' || c == b'\'' {
+                    lx.state = Quoted(c)
+                    i += 1
+                } else if c == b'>' {
+                    tag_done(mut lx)
+                    i += 1
+                } else {
+                    lx.state = Unquoted
+                }
+            },
+            Quoted(q) => {
+                if c == q {
+                    lx.state = AfterQuoted
+                    i += 1
+                } else if c == b'&' {
+                    i = reference(src, i, mut lx.value, true)
+                } else if c == 0u8 {
+                    utf8(mut lx.value, 0xfffd)
+                    i += 1
+                } else {
+                    list.push(mut lx.value, c)
+                    i += 1
+                }
+            },
+            Unquoted => {
+                if space(c) {
+                    lx.state = BeforeName
+                    i += 1
+                } else if c == b'&' {
+                    i = reference(src, i, mut lx.value, true)
+                } else if c == b'>' {
+                    tag_done(mut lx)
+                    i += 1
+                } else if c == 0u8 {
+                    utf8(mut lx.value, 0xfffd)
+                    i += 1
+                } else {
+                    list.push(mut lx.value, c)
+                    i += 1
+                }
+            },
+            AfterQuoted => {
+                if space(c) {
+                    lx.state = BeforeName
+                    i += 1
+                } else if c == b'/' {
+                    lx.state = SelfClosing
+                    i += 1
+                } else if c == b'>' {
+                    tag_done(mut lx)
+                    i += 1
+                } else {
+                    lx.state = BeforeName
+                }
+            },
+            SelfClosing => {
+                if c == b'>' {
+                    tag_done(mut lx)
+                    i += 1
+                } else {
+                    lx.state = BeforeName
+                }
+            },
+        }
+    }
+    let last = lx.state
+    match last {
+        Data => {},
+        _ => {
+            // The input ended inside a tag, which a parser drops.
+            lx.doc.other += 1
+        },
+    }
+    let Lexer(doc: take doc, tag: _, attr: _, value: _, pending: _, raw: _, state: _) = take lx
+    doc
+}
+
+// ---------------------------------------------------------------------------------------
+// The `Omit` guarantee
+// The scheme a browser reads from `raw` (WHATWG URL, scheme start and scheme states): it
+// strips leading and trailing C0 controls and spaces and drops tabs and line breaks first.
+fn browser_scheme(raw: Bytes) -> Option[Bytes] {
+    let mut text: Bytes = list.new()
+    let mut lo: u64 = 0
+    let mut hi = list.len(raw)
+    while lo < hi && raw[lo] <= 0x20u8 {
+        lo += 1
+    }
+    while hi > lo && raw[hi - 1] <= 0x20u8 {
+        hi -= 1
+    }
+    for k in lo .. hi {
+        if raw[k] != b'\t' && raw[k] != b'\n' && raw[k] != b'\r' {
+            list.push(mut text, raw[k])
+        }
+    }
+    let n = list.len(text)
+    if n == 0 || !alpha(text[0]) {
+        return None
+    }
+    let mut scheme: Bytes = list.new()
+    for k in 0u64 .. n {
+        let c = text[k]
+        if c == b':' {
+            return Some(scheme)
+        }
+        if !alpha(c) && !digit(c) && c != b'+' && c != b'-' && c != b'.' {
+            return None
+        }
+        list.push(mut scheme, small(c))
+    }
+    None
+}
+
+fn allowed_scheme(scheme: Bytes) -> bool {
+    word_is(scheme, "http") || word_is(scheme, "https") || word_is(scheme, "mailto") || word_is(
+        scheme, "tel")
+}
+
+// The elements `render` writes, from the README.
+fn allowed_element(name: Bytes) -> bool {
+    word_is(name, "p") || word_is(name, "h1") || word_is(name, "h2") || word_is(name, "h3") ||
+        word_is(name, "h4") || word_is(name, "h5") || word_is(name, "h6") || word_is(name,
+        "blockquote") || word_is(name, "ul") || word_is(name, "ol") || word_is(name, "li") ||
+        word_is(name, "pre") || word_is(name, "code") || word_is(name, "hr") || word_is(name,
+        "br") || word_is(name, "a") || word_is(name, "img") || word_is(name, "em") || word_is(name,
+        "strong")
+}
+
+// The attributes each of them may carry.
+fn allowed_attribute(element: Bytes, name: Bytes) -> bool {
+    if word_is(element, "a") {
+        return word_is(name, "href") || word_is(name, "title")
+    }
+    if word_is(element, "img") {
+        return word_is(name, "src") || word_is(name, "alt") || word_is(name, "title")
+    }
+    if word_is(element, "code") {
+        return word_is(name, "class")
+    }
+    word_is(element, "ol") && word_is(name, "start")
+}
+
+fn text_of(raw: Bytes) -> String {
+    let mut out = string.new()
+    for c in raw {
+        let shown: u32 = if c >= 0x20u8 && c < 0x7fu8 {
+            int.widen(c)
+        } else {
+            63
+        }
+        if let Some(ch) = char.from_u32(shown) {
+            string.push_char(mut out, ch)
+        }
+    }
+    out
+}
+
+fn blame(why: String, what: Bytes) -> String {
+    let mut out = string.from(why)
+    string.push(mut out, " `")
+    string.push(mut out, text_of(what))
+    string.push(mut out, "`")
+    out
+}
+
+fn omit_is_safe(html: Bytes) -> Result[(), String] {
+    let doc = tokenize(html)
+    if doc.other != 0 {
+        return Error(blame("a comment, a declaration or an unfinished tag in", html))
+    }
+    for tag in doc.tags {
+        if !allowed_element(tag.name) {
+            return Error(blame("element", tag.name))
+        }
+        for k in 0u64 .. list.len(tag.names) {
+            if tag.closing || !allowed_attribute(tag.name, tag.names[k]) {
+                return Error(blame("attribute", tag.names[k]))
+            }
+            if word_is(tag.names[k], "href") || word_is(tag.names[k], "src") {
+                if let Some(scheme) = browser_scheme(tag.values[k]) {
+                    if !allowed_scheme(scheme) {
+                        return Error(blame("URL", tag.values[k]))
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn safe_in(source: String, dialect: markdown.Dialect) -> Result[(), String] {
+    let Ok(nodes) = markdown.parse(source, dialect, test_budget()) else {
+        return Ok(())
+    }
+    let mut out: Bytes = list.new()
+    if let Error(_) = markdown.render(mut out, nodes, Omit) {
+        return Error("a parsed tree was refused")
+    }
+    omit_is_safe(out)
+}
+
+fn safety_law(source: String) -> Result[(), String] {
+    safe_in(source, CommonMark)?
+    safe_in(source, Wiki)
+}
+
+const CORPUS: u64 = 60
+
+const PIECES: u64 = 74
+
+// Markdown that tries to reach the output as markup, script or a script URL.
+fn corpus(k: u64) -> String {
+    match k {
+        0 => "<script>alert(1)</script>\n",
+        1 => "para <script>alert(1)</script> text\n",
+        2 => "<img src=x onerror=alert(1)>\n",
+        3 => "a <img src=x onerror=alert(1)> b\n",
+        4 => "<div onclick=\"alert(1)\">\n*x*\n</div>\n",
+        5 => "[x](javascript:alert(1))\n",
+        6 => "[x](JaVaScRiPt:alert(1))\n",
+        7 => "[x](<javascript:alert(1)>)\n",
+        8 => "[x](<java\tscript:alert(1)>)\n",
+        9 => "[x]( javascript:alert(1))\n",
+        10 => "[x](&#106;avascript:alert(1))\n",
+        11 => "[x](javascript&colon;alert(1))\n",
+        12 => "[x](javascript&#58;alert(1))\n",
+        13 => "[x](&#x6A;avascript&#x3a;alert(1))\n",
+        14 => "[x](\\javascript:alert(1))\n",
+        15 => "[x](\u{1}javascript:alert(1))\n",
+        16 => "[x](<\u{1}javascript:alert(1)>)\n",
+        17 => "[x](java&#10;script:alert(1))\n",
+        18 => "[x](java&Tab;script:alert(1))\n",
+        19 => "[x](vbscript:msgbox(1))\n",
+        20 => "[x](data:text/html,<script>alert(1)</script>)\n",
+        21 => "![x](javascript:alert(1))\n",
+        22 => "![x](data:image/svg+xml,<svg onload=alert(1)>)\n",
+        23 => "<javascript:alert(1)>\n",
+        24 => "<JAVASCRIPT:alert(1)>\n",
+        25 => "<data:text/html,x>\n",
+        26 => "[x]\n\n[x]: javascript:alert(1)\n",
+        27 => "[x][y]\n\n[y]: <javascript:alert(1)> \"t\"\n",
+        28 => "![x][y]\n\n[y]: vbscript:x\n",
+        29 => "[x](/u \"\\\" onmouseover=\\\"alert(1)\")\n",
+        30 => "[x](/u '\" onmouseover=\"alert(1)')\n",
+        31 => "![a\" onerror=\"alert(1)](/u)\n",
+        32 => "![a](/u\"onerror=\"alert(1))\n",
+        33 => "[x](/u\"onclick=\"alert(1))\n",
+        34 => "```\"><script>alert(1)</script>\ncode\n```\n",
+        35 => "``` x\" onclick=\"alert(1)\n</code></pre><script>alert(1)</script>\n```\n",
+        36 => "`</code><script>alert(1)</script>`\n",
+        37 => "    </code></pre><script>alert(1)</script>\n",
+        38 => "<!-- c --><script>alert(1)</script>\n",
+        39 => "a <!-- c --> b <?php x ?> c <!DOCTYPE html> d <![CDATA[x]]> e\n",
+        40 => "<?php echo 1 ?>\n",
+        41 => "<![CDATA[\n<script>alert(1)</script>\n]]>\n",
+        42 => "&lt;script&gt;alert(1)&lt;/script&gt;\n",
+        43 => "&#60;script&#62;alert(1)&#60;/script&#62;\n",
+        44 => "\\<script>alert(1)\\</script>\n",
+        45 => "> <script>alert(1)</script>\n> [x](javascript:x)\n",
+        46 => "- <svg onload=alert(1)>\n- [x](javascript:x)\n",
+        47 => "# <a href=\"javascript:alert(1)\">x</a>\n",
+        48 => "[<img src=x onerror=alert(1)>](javascript:x)\n",
+        49 => "![<script>alert(1)</script>](/u)\n",
+        50 => "[x](http:javascript:alert(1)) [y](https:/evil) [z](//) [w](///evil)\n",
+        51 => "<a\nhref=\"javascript:alert(1)\">x</a>\n",
+        52 => "x\0<script>\n",
+        53 => "[x](feed:javascript:alert(1)) [y](view-source:javascript:x)\n",
+        54 => "<textarea><title><style><xmp><plaintext>\n",
+        55 => "<mailto:a@b.c\"onclick=\"x>\n",
+        56 => "<a@b.c>\n",
+        57 => "[[x<script>|<b onload=1>]] [[javascript:alert(1)]]\n",
+        58 => "1. <iframe src=\"javascript:alert(1)\"></iframe>\n\n   [x](javascript:x)\n",
+        _ => "[x](javascript%3Aalert(1)) [y](%6Aavascript:alert(1))\n",
+    }
+}
+
+// Fragments for seeded random documents: Markdown structure, the bytes HTML gives meaning
+// to, and the words that turn text into markup, script or a URL scheme.
+fn piece(k: u64) -> String {
+    match k {
+        0 => "<",
+        1 => ">",
+        2 => "\"",
+        3 => "'",
+        4 => "&",
+        5 => "\n",
+        6 => "\n\n",
+        7 => " ",
+        8 => "(",
+        9 => ")",
+        10 => "[",
+        11 => "]",
+        12 => "!",
+        13 => ":",
+        14 => "/",
+        15 => "//",
+        16 => "\\",
+        17 => "`",
+        18 => "```",
+        19 => "*",
+        20 => "_",
+        21 => "# ",
+        22 => "- ",
+        23 => "> ",
+        24 => "1. ",
+        25 => "    ",
+        26 => "=",
+        27 => "script",
+        28 => "</",
+        29 => "<!--",
+        30 => "-->",
+        31 => "<?",
+        32 => "?>",
+        33 => "<![CDATA[",
+        34 => "]]>",
+        35 => "javascript",
+        36 => "JaVa",
+        37 => "data",
+        38 => "http",
+        39 => "https",
+        40 => "mailto",
+        41 => "tel",
+        42 => "vbscript",
+        43 => "&#58;",
+        44 => "&colon;",
+        45 => "&#x3a;",
+        46 => "&Tab;",
+        47 => "&#10;",
+        48 => "%3a",
+        49 => "onerror",
+        50 => "onclick",
+        51 => "alert(1)",
+        52 => "img",
+        53 => "src",
+        54 => "href",
+        55 => "a",
+        56 => "x",
+        57 => "example.com",
+        58 => "\t",
+        59 => "\0",
+        60 => "\u{1}",
+        61 => "\u{a0}",
+        62 => "é",
+        63 => "]: ",
+        64 => "[x]",
+        65 => "[[",
+        66 => "]]",
+        67 => "|",
+        68 => "svg",
+        69 => "<a href=\"",
+        70 => "\r",
+        71 => "](",
+        72 => "![",
+        _ => "😀",
+    }
+}
+
+fn assemble(ks: List[u64]) -> String {
+    let mut out = string.new()
+    for k in ks {
+        string.push(mut out, piece(k))
+    }
+    out
+}
+
+fn omit_output_is_safe() -> Result[(), ()] {
+    for k in 0u64 .. CORPUS {
+        if let Error(why) = safety_law(corpus(k)) {
+            let mut report = string.from("corpus ")
+            string.push_u64(mut report, k)
+            string.push(mut report, ": ")
+            string.push(mut report, why)
+            fail(take report)
+        }
+    }
+    // The spec examples hold raw HTML in every block and inline position.
+    let mut position = 0u64
+    while let Some((row, next)) = string.next_line(COMMONMARK_EXAMPLES, position) {
+        position = next
+        let pair = result.unwrap(std.json.decode(row, scoped fn(s: String,
+            mut c: std.json.Cursor) -> Result[List[String], std.json.Error] {
+            std.json.list_of(s, mut c, std.json.read_string)
+        }))
+        if let Error(why) = safety_law(pair[0]) {
+            let mut report = string.from("spec example: ")
+            string.push(mut report, why)
+            fail(take report)
+        }
+    }
+    let mut config = std.prop.config()
+    config.cases = 2000
+    std.prop.check(config, std.prop.map(std.prop.list_of(std.prop.u64_in(0, PIECES - 1), 0, 16),
+        assemble), safety_law)?
+    std.prop.check(config, std.prop.string_of(std.prop.char_in('\0', '\u{2100}'), 0, 24),
+        safety_law)
+}
+
+// ---------------------------------------------------------------------------------------
+// Exact output
+fn renders_to(mut bad: String, source: String, policy: markdown.RawHtml, want: String) {
+    let mut out: Bytes = list.new()
+    list.append(mut out, b"seed<")
+    let mut expected: Bytes = list.new()
+    list.append(mut expected, b"seed<")
+    list.append(mut expected, string.as_bytes(want))
+    let ok = match markdown.parse(source, CommonMark, test_budget()) {
+        Ok(nodes) => match markdown.render(mut out, nodes, policy) {
+            Ok(_) => out == expected,
+            Error(_) => false,
+        },
+        Error(_) => false,
+    }
+    if !ok {
+        string.push(mut bad, "\n")
+        string.push(mut bad, source)
+        string.push(mut bad, " => ")
+        string.push(mut bad, text_of(out))
+    }
+}
+
+fn leaf(take kind: markdown.Kind, first: u64, next: u64) -> markdown.Node {
+    markdown.Node(kind: take kind, span: markdown.Span(start: 0, end: 0), section: None,
+        target: None, label: None, first, next)
+}
+
+// A refused tree leaves `out` as it was, after text was already written for it.
+fn refusal(mut bad: String, label: String, take nodes: List[markdown.Node],
+    want: markdown.RenderError) {
+    let mut out: Bytes = list.new()
+    list.append(mut out, b"seed<")
+    let ok = match markdown.render(mut out, nodes, Omit) {
+        Ok(_) => false,
+        Error(e) => e == want && out == b"seed<",
+    }
+    if !ok {
+        string.push(mut bad, "\n")
+        string.push(mut bad, label)
+    }
+}
+
+fn exact_output() -> Result[(), ()] {
+    let mut bad = string.new()
+    renders_to(mut bad, "<script>alert(1)</script>\n", Omit, "")
+    renders_to(mut bad, "a <b onclick=\"x\">c</b> d\n", Omit, "<p>a c d</p>\n")
+    renders_to(mut bad, "[x](javascript:alert(1)) [y](JaVaScRiPt:alert(1))\n", Omit,
+        "<p><a href=\"\">x</a> <a href=\"\">y</a></p>\n")
+    renders_to(mut bad, "[x](&#106;avascript&colon;alert(1))\n", Omit,
+        "<p><a href=\"\">x</a></p>\n")
+    renders_to(mut bad, "[x](<java\tscript:alert(1)>)\n", Omit, "<p><a href=\"\">x</a></p>\n")
+    renders_to(mut bad, "<javascript:alert(1)>\n", Omit,
+        "<p><a href=\"\">javascript:alert(1)</a></p>\n")
+    renders_to(mut bad, "![a \"b\" <c>](data:text/html,x \"t&t\")\n", Omit,
+        "<p><img src=\"\" alt=\"a &quot;b&quot; \" title=\"t&amp;t\" /></p>\n")
+    renders_to(mut bad,
+        "[x]: vbscript:msgbox(1)\n\n[x] and [y](https://example.com/a?b=1&c=2 \"T\")\n", Omit,
+        "<p><a href=\"\">x</a> and <a href=\"https://example.com/a?b=1&amp;c=2\" title=\"T\">y</a></p>\n")
+    renders_to(mut bad, "[m](mailto:a@b.c) [t](tel:+1) [r](../p#f) [h](http:evil)\n", Omit,
+        "<p><a href=\"mailto:a@b.c\">m</a> <a href=\"tel:+1\">t</a> <a href=\"../p#f\">r</a> <a href=\"\">h</a></p>\n")
+    renders_to(mut bad, "[x](//evil.example/p) [y](///p)\n", Omit,
+        "<p><a href=\"//evil.example/p\">x</a> <a href=\"\">y</a></p>\n")
+    renders_to(mut bad, "```\"><script>\n<b>&\n```\n", Omit,
+        "<pre><code class=\"language-&quot;&gt;&lt;script&gt;\">&lt;b&gt;&amp;\n</code></pre>\n")
+    renders_to(mut bad, "1. a\n\n   <div>x</div>\n\n2. b\n", Omit,
+        "<ol>\n<li>\n<p>a</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ol>\n")
+    renders_to(mut bad, "[x](javascript:alert(1)) <b>\n", Trusted,
+        "<p><a href=\"javascript:alert(1)\">x</a> <b></p>\n")
+    let mut back: List[markdown.Node] = list.new()
+    list.push(mut back, leaf(Document, 1, 0))
+    list.push(mut back, leaf(Text("a"), 0, 2))
+    list.push(mut back, leaf(Text("b"), 0, 1))
+    refusal(mut bad, "a sibling that points back", take back, TreeOrder)
+    let mut past: List[markdown.Node] = list.new()
+    list.push(mut past, leaf(Document, 1, 0))
+    list.push(mut past, leaf(Emphasis, 2, 0))
+    refusal(mut bad, "a child past the end", take past, TreeOrder)
+    refusal(mut bad, "an empty list", list.new(), TreeOrder)
+    let mut seventh: List[markdown.Node] = list.new()
+    list.push(mut seventh, leaf(Document, 1, 0))
+    list.push(mut seventh, leaf(Text("a"), 0, 2))
+    list.push(mut seventh, leaf(Heading(7), 0, 0))
+    refusal(mut bad, "a seventh heading level", take seventh, HeadingLevel)
+    if bad != "" {
+        let mut report = string.from("rendered bytes differ from the hand-derived ones:")
+        string.push(mut report, bad)
+        fail(take report)
+    }
+    Ok(())
+}
+
 /// L1. Every CommonMark 0.31.2 spec example parses to a tree whose spans are valid and
-/// nested, and whose rendering is the example's HTML.
+/// nested, and `render` under `Trusted` writes the example's HTML byte for byte.
 @test
 fn l1_commonmark_examples() -> Result[(), ()] {
     commonmark_examples()
@@ -372,6 +1144,22 @@ fn l3_reference_span() -> Result[(), ()] {
 @test
 fn l4_limits_refuse() -> Result[(), ()] {
     holds(refuses_limits(), "a parse over budget did not refuse with its limit")
+}
+
+/// L5. Under `Omit`, a browser's tokenizer finds in the output only the renderer's own
+/// elements and attributes and no `href` or `src` with a scheme outside http, https, mailto
+/// and tel, over an injection corpus, the spec examples and seeded random documents, in
+/// both dialects.
+@test
+fn l5_omit_output_is_safe() -> Result[(), ()] {
+    omit_output_is_safe()
+}
+
+/// L6. `render` writes the hand-derived bytes after what `out` held, and a refused tree
+/// leaves `out` as it was.
+@test
+fn l6_exact_output() -> Result[(), ()] {
+    exact_output()
 }
 
 // Generated from commonmark/commonmark-spec 0.31.2 spec.json.

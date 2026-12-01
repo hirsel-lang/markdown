@@ -1,9 +1,10 @@
 # hirsel.ai/markdown
 
-A CommonMark 0.31.2 parser for Hirsel. The package is `hirsel.ai/markdown@1`: pure
-Hirsel, `authority: []`, and it depends on `std@1` only.
+A CommonMark 0.31.2 parser and HTML renderer for Hirsel. The package is
+`hirsel.ai/markdown@1`: pure Hirsel, `authority: []`, and it depends on `std@1` only.
 
-The parser returns a tree of nodes with byte spans into your source. It does not render.
+The parser returns a tree of nodes with byte spans into your source. The renderer writes
+that tree as HTML into a buffer you own, and is safe for Markdown you did not write.
 
 ## Parsing
 
@@ -50,23 +51,77 @@ the document at depth one. The parser caps it at 128. The result is `Error(Sourc
 `Error(WorkItems)` or `Error(Nesting)` if parsing exceeds a budget. Allocations also
 follow the caller's memory limit.
 
-## Raw HTML
+## Rendering
 
-Raw HTML blocks and inline tags are kept as source text in the tree (`HtmlBlock` and
-`HtmlInline`), and link and image destinations are kept as written. A caller that renders
-the tree as HTML must escape that text and check those destinations for its output;
-[`hirsel.ai/html@1`](https://github.com/hirsel-lang/html) escapes by argument type and
-admits only safe URL schemes.
+```hirsel
+let nodes = markdown.parse(source, CommonMark, budget)?
+let mut out: Bytes = list.new()
+markdown.render(mut out, nodes, Omit)?
+```
+
+`markdown.render(mut out, nodes, policy)` appends the HTML of a parsed tree to `out` and
+returns `Result[(), markdown.RenderError]`. It follows the CommonMark reference renderer:
+all 652 spec examples render to the spec's HTML byte for byte. It builds no `String`; text
+is escaped straight into `out`. A wikilink renders as its label text, since the renderer
+cannot know where a target lives.
+
+`policy` is a `markdown.RawHtml` and has no default:
+
+| Policy | Raw HTML blocks and inline tags | Link and image destinations |
+|---|---|---|
+| `Omit` | written as nothing | written when relative, `http`, `https`, `mailto` or `tel`; otherwise `href=""` or `src=""` |
+| `Trusted` | written as they are in the source | written as the spec says, whatever the scheme |
+
+Use `Omit` for any Markdown you did not write yourself. Use `Trusted` only for your own
+text: its output can hold any element, any attribute and script.
+
+### What `Omit` guarantees
+
+For any input, the output of `render` under `Omit` holds:
+
+- only the elements `p`, `h1` to `h6`, `blockquote`, `ul`, `ol`, `li`, `pre`, `code`, `hr`,
+  `br`, `a`, `img`, `em` and `strong`;
+- only the attributes `href` and `title` on `a`, `src`, `alt` and `title` on `img`, `class`
+  on `code` and `start` on `ol`;
+- no `href` or `src` that a browser reads with a scheme other than `http`, `https`,
+  `mailto` or `tel`;
+- no comment, declaration or processing instruction.
+
+Everything else from the source is text, with `&`, `<`, `>` and `"` written as references.
+The destination rule is the `SafeUrl` rule of
+[`hirsel.ai/html@1`](https://github.com/hirsel-lang/html): besides the scheme, it refuses
+`http:` and `https:` without `//host`, `//` without a host, and `&` before the first `/`,
+`?` or `#`. `data:` URLs are refused for images too. The guarantee holds for any
+`List[Node]`, not only for a tree from `parse`.
+
+It does not make a destination trustworthy: `https://evil.example/` is written. A `class`
+on `code` is `language-` and the first word of a fence's info string, which is the
+author's text.
+
+### Refusals
+
+`render` returns `Error(TreeOrder)` for an empty list or one whose child and sibling
+indices do not follow document order, and `Error(HeadingLevel)` for a heading level
+outside 1 to 6. A tree from `parse` is never refused. After an error `out` is back at its
+entry length.
 
 ## Laws
 
-`laws.hirsel` parses all 652 CommonMark 0.31.2 spec examples and compares a test-only
-rendering of each tree with the example's HTML from the upstream `spec.json`. It also
-checks span validity and nesting for every example, wikilink and section spans, reference
-link spans, and each budget refusal.
+`hirsel test .` runs six laws in `laws.hirsel`. No expected value comes from the package.
+
+1. All 652 CommonMark 0.31.2 spec examples parse to a tree with valid, nested spans and
+   render under `Trusted` to the example's HTML from the upstream `spec.json`, byte for
+   byte.
+2. Wikilink and heading section spans equal hand-derived byte ranges.
+3. A reference link spans only its use.
+4. Each budget refuses with its own limit.
+5. The `Omit` guarantee above, over an injection corpus of 60 documents, the 652 spec
+   examples and 4000 seeded random documents, in both dialects. The oracle is an HTML
+   tokenizer written from the WHATWG states and the scheme rule of the WHATWG URL parser.
+6. A table of exact output bytes derived by hand, and the refusals.
 
 ## License
 
-MIT. The parser adapts algorithms from commonmark.js and entity data from cmark-gfm
+MIT. The parser and the renderer adapt algorithms from commonmark.js and entity data from cmark-gfm
 (BSD-2-Clause); the laws embed the CommonMark spec examples (CC-BY-SA-4.0). See
 [NOTICES.md](NOTICES.md).
