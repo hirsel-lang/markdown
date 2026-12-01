@@ -9,6 +9,19 @@ fn test_budget() -> markdown.ParseBudget {
     markdown.ParseBudget(source_bytes: 65536, work_items: 1048576, nesting: 128)
 }
 
+// One CommonMark example row: a JSON array of its Markdown and its spec HTML.
+fn example_pair(s: String, mut c: std.json.Cursor) -> Result[List[String], std.json.Error] {
+    let mut pair: List[String] = list.new()
+    std.json.list_of(mut pair, s, mut c, example_text)?
+    Ok(take pair)
+}
+
+fn example_text(s: String, mut c: std.json.Cursor) -> Result[String, std.json.Error] {
+    let mut text = string.new()
+    std.json.read_string(mut text, s, mut c)?
+    Ok(take text)
+}
+
 fn renders(source: String, html: String) -> bool {
     let Ok(tree) = markdown.parse(source, CommonMark, test_budget()) else {
         return false
@@ -80,10 +93,10 @@ fn refuses_limits() -> bool {
         Error(WorkItems) => true,
         _ => false,
     }
-    let run = string.repeat("*", 512)
-    let mut deeply_nested = string.from(run)
+    let mut deeply_nested = string.new()
+    string.push_repeat(mut deeply_nested, "*", 512)
     string.push(mut deeply_nested, "text")
-    string.push(mut deeply_nested, run)
+    string.push_repeat(mut deeply_nested, "*", 512)
     source_ok && work_ok && refuses_nesting("> > > > > hi", 4) && refuses_nesting(deeply_nested,
         4096)
 }
@@ -93,10 +106,7 @@ fn commonmark_examples() -> Result[(), ()] {
     let mut count = 0u64
     while let Some((row, next)) = string.next_line(COMMONMARK_EXAMPLES, position) {
         position = next
-        let pair = result.unwrap(std.json.decode(row, scoped fn(s: String,
-            mut c: std.json.Cursor) -> Result[List[String], std.json.Error] {
-            std.json.list_of(s, mut c, std.json.read_string)
-        }))
+        let pair = result.unwrap(std.json.decode(row, example_pair))
         count += 1
         if list.len(pair) != 2 || !renders(pair[0], pair[1]) {
             let mut report = string.from("CommonMark example ")
@@ -1010,10 +1020,7 @@ fn omit_output_is_safe() -> Result[(), ()] {
     let mut position = 0u64
     while let Some((row, next)) = string.next_line(COMMONMARK_EXAMPLES, position) {
         position = next
-        let pair = result.unwrap(std.json.decode(row, scoped fn(s: String,
-            mut c: std.json.Cursor) -> Result[List[String], std.json.Error] {
-            std.json.list_of(s, mut c, std.json.read_string)
-        }))
+        let pair = result.unwrap(std.json.decode(row, example_pair))
         if let Error(why) = safety_law(pair[0]) {
             let mut report = string.from("spec example: ")
             string.push(mut report, why)
