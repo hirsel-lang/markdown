@@ -285,8 +285,19 @@ type Doc {
     other: u64
 }
 
-type State = Data | TagOpen | EndTagOpen | TagName | BeforeName | AttrName | AfterName | BeforeValue
-    | Quoted(u8) | Unquoted | AfterQuoted | SelfClosing
+type State =
+    Data
+    | TagOpen
+    | EndTagOpen
+    | TagName
+    | BeforeName
+    | AttrName
+    | AfterName
+    | BeforeValue
+    | Quoted(u8)
+    | Unquoted
+    | AfterQuoted
+    | SelfClosing
 
 type Lexer {
     doc: Doc,
@@ -754,6 +765,23 @@ fn browser_scheme(raw: Bytes) -> Option[Bytes] {
     None
 }
 
+// A browser reads `raw` as written (WHATWG URL, basic URL parser): it strips no leading or
+// trailing C0 control or space, removes no tab or line break, and turns no backslash into
+// a slash. Otherwise the URL it follows is not the one checked here, as `\u{1}//host` or
+// `/\t/host`, which a browser reads as `//host`.
+fn read_as_written(raw: Bytes) -> bool {
+    let n = list.len(raw)
+    if n > 0 && (raw[0] <= 0x20u8 || raw[n - 1] <= 0x20u8) {
+        return false
+    }
+    for c in raw {
+        if c == b'\t' || c == b'\n' || c == b'\r' || c == b'\\' {
+            return false
+        }
+    }
+    true
+}
+
 fn allowed_scheme(scheme: Bytes) -> bool {
     word_is(scheme, "http") || word_is(scheme, "https") || word_is(scheme, "mailto") || word_is(
         scheme, "tel")
@@ -820,6 +848,9 @@ fn omit_is_safe(html: Bytes) -> Result[(), String] {
                 return Error(blame("attribute", tag.names[k]))
             }
             if word_is(tag.names[k], "href") || word_is(tag.names[k], "src") {
+                if !read_as_written(tag.values[k]) {
+                    return Error(blame("URL a browser reads differently", tag.values[k]))
+                }
                 if let Some(scheme) = browser_scheme(tag.values[k]) {
                     if !allowed_scheme(scheme) {
                         return Error(blame("URL", tag.values[k]))
@@ -840,6 +871,58 @@ fn safe_in(source: String, dialect: markdown.Dialect) -> Result[(), String] {
         return Error("a parsed tree was refused")
     }
     omit_is_safe(out)
+}
+
+// A link or image, written by hand rather than parsed, whose destination is `address` and
+// whose content is text and then raw HTML that closes an attribute. The parser never writes such a destination,
+// since it percent-encodes controls and spaces, but `render` takes any `Tree`.
+fn adversarial_tree(image: bool, address: String) -> markdown.Tree {
+    let mut text: String = clone(address)
+    string.push(mut text, "x\"><script>alert(1)</script>")
+    let a = string.byte_len(address)
+    let mut nodes: List[markdown.Node] = list.new()
+    list.push(mut nodes, leaf(Document, 1, 0))
+    list.push(mut nodes, leaf(Paragraph, 2, 0))
+    let target = markdown.Slice(start: 0, end: a)
+    let title = markdown.Slice(start: a, end: a)
+    list.push(mut nodes, leaf(if image {
+        Image(target, title)
+    } else {
+        Link(target, title)
+    }, 3, 0))
+    list.push(mut nodes, leaf(Text(markdown.Slice(start: a, end: a + 1)), 0, 4))
+    list.push(mut nodes, leaf(HtmlInline(markdown.Slice(start: a + 1, end: string.byte_len(text))),
+        0, 0))
+    markdown.Tree(nodes: take nodes, text: take text)
+}
+
+// Every C0 control and space, before a host and between its slashes, in a link and an
+// image. `render` may refuse such a tree; what it writes must be safe.
+fn adversarial_trees_are_safe() -> Result[(), String] {
+    for code in 0u32 .. 0x21 {
+        let c = option.unwrap(char.from_u32(code))
+        for form in 0u64 .. 3 {
+            let mut address = string.new()
+            if form == 0 {
+                string.push_char(mut address, c)
+                string.push(mut address, "//evil.example/x")
+            } else if form == 1 {
+                string.push(mut address, "/")
+                string.push_char(mut address, c)
+                string.push(mut address, "/evil.example/x")
+            } else {
+                string.push_char(mut address, c)
+                string.push(mut address, "javascript:alert(1)")
+            }
+            for image in[false, true] {
+                let mut out: Bytes = list.new()
+                if let Ok(_) = markdown.render(mut out, adversarial_tree(image, address), Omit) {
+                    omit_is_safe(out)?
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn safety_law(source: String) -> Result[(), String] {
@@ -1007,6 +1090,11 @@ fn assemble(ks: List[u64]) -> String {
 }
 
 fn omit_output_is_safe() -> Result[(), ()] {
+    if let Error(why) = adversarial_trees_are_safe() {
+        let mut report = string.from("hand-built tree: ")
+        string.push(mut report, why)
+        fail(take report)
+    }
     for k in 0u64 .. CORPUS {
         if let Error(why) = safety_law(corpus(k)) {
             let mut report = string.from("corpus ")

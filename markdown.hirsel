@@ -19,10 +19,26 @@ pub type Slice: key {
 /// from the heading to the next heading of the same or a higher rank. `ListBlock` holds
 /// ordered, start and tight. `Wikilink` holds the source spans of its target and of its
 /// label, which is the target when no label is written, and has the label as a text child.
-pub type Kind: key = Document | Paragraph | Heading(u64, Span) | BlockQuote | ListBlock(bool, u64,
-    bool) | Item | CodeBlock(Slice, Slice) | HtmlBlock(Slice) | ThematicBreak | Text(Slice)
-    | SoftBreak | HardBreak | Code(Slice) | HtmlInline(Slice) | Emphasis | Strong | Link(Slice,
-    Slice) | Image(Slice, Slice) | Wikilink(Span, Span)
+pub type Kind: key =
+    Document
+    | Paragraph
+    | Heading(u64, Span)
+    | BlockQuote
+    | ListBlock(bool, u64, bool)
+    | Item
+    | CodeBlock(Slice, Slice)
+    | HtmlBlock(Slice)
+    | ThematicBreak
+    | Text(Slice)
+    | SoftBreak
+    | HardBreak
+    | Code(Slice)
+    | HtmlInline(Slice)
+    | Emphasis
+    | Strong
+    | Link(Slice, Slice)
+    | Image(Slice, Slice)
+    | Wikilink(Span, Span)
 
 pub type Node: key {
     kind: Kind,
