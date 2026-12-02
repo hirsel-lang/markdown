@@ -41,3 +41,6 @@ Copyright (C) 2014–16 John MacFarlane. The CommonMark 0.31.2 spec examples
 are repackaged as newline-separated JSON pairs inside the package laws
 (`laws.hirsel`). The Markdown and HTML strings retain their original contents. The
 examples are licensed under <https://creativecommons.org/licenses/by-sa/4.0/>.
+
+The code in `examples/template.hirsel` includes portions copyright (c) 2026
+Konstantin Makarchev, distributed under the [MIT license](LICENSE).

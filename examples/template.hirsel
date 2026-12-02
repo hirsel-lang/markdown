@@ -1,0 +1,34 @@
+// Substitute named values before parsing the resulting Markdown.
+fn fill(source: String, vars: Map[String, String]) -> String {
+    let mut rendered = string.new()
+    let mut at: u64 = 0
+    while let Some(open) = string.find(source, at, "{{") {
+        let close = match string.find(source, open + 2, "}}") {
+            Some(end) => end,
+            None => break,
+        }
+        string.push(mut rendered, string.slice(source, at, open))
+        let key = string.trim_ascii(string.slice(source, open + 2, close))
+        if let Some(value) = map.get(vars, key) {
+            string.push(mut rendered, value)
+        }
+        at = close + 2
+    }
+    string.push(mut rendered, string.slice(source, at, string.byte_len(source)))
+    take rendered
+}
+
+pub fn main(out: Stdout) -> Result[(), Exit] waits {
+    let template = "# {{ TITLE }}\n\n- **City:** {{CITY}}\n- **Label:** `{office}`\n"
+    // The values are authored alongside the template and may contain Markdown.
+    let mut vars: Map[String, String] = map.new()
+    map.insert(mut vars, string.from("TITLE"), string.from("Field office"))
+    map.insert(mut vars, string.from("CITY"), string.from("Zürich"))
+    let source = fill(template, vars)
+    let budget = markdown.ParseBudget(source_bytes: 4096, work_items: 16384, nesting: 16)
+    let tree = markdown.parse(source, CommonMark, budget) ?=> |_| Exit(status: 1u8)
+    let mut html: Bytes = list.new()
+    markdown.render(mut html, tree, Omit) ?=> |_| Exit(status: 1u8)
+    stdout.write_bytes(out, html) ?=> |_| Exit(status: 2u8)
+    Ok(())
+}

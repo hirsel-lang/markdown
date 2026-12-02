@@ -122,6 +122,12 @@ indices do not follow document order, `Error(HeadingLevel)` for a heading level 
 to 6, and `Error(TextRange)` for a slice that is not a range of the tree's text. A tree from `parse` is never refused. After an error `out` is back at its
 entry length.
 
+## Example
+
+[Run the template example](examples/template.hirsel) with
+`hirsel run examples --locked --grant Stdout`. It fills in a Markdown template and
+renders the document as HTML.
+
 ## Laws
 
 `hirsel test .` runs six laws in `laws.hirsel`. No expected value comes from the package.
