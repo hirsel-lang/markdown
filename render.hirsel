@@ -16,8 +16,7 @@ pub type RawHtml: key = Omit | Trusted
 pub type RenderError: key = TreeOrder | HeadingLevel | TextRange
 
 // Spec 6.2 and the reference renderer's escapeXml: `&`, `<`, `>` and `"` are written as
-// references in text, code and attribute values alike. Every one is at most `>`, so one
-// comparison passes ordinary text.
+// references in text, code and attribute values alike.
 fn push_entity(mut out: Bytes, c: u8) {
     if c == b'&' {
         list.append(mut out, string.as_bytes("&amp;"))
@@ -32,46 +31,11 @@ fn push_entity(mut out: Bytes, c: u8) {
 
 fn push_escaped(mut out: Bytes, raw: Bytes) {
     let n = list.len(raw)
-    let mut from: u64 = 0
-    let mut i: u64 = 0
-    while n - i >= 16 {
-        let chunk: Simd[u8, 16] = list.lanes(raw, i)
-        let mut found = simd.bitmask((simd.eq(chunk, simd.splat(b'&')) | simd.eq(chunk, simd.splat(
-            b'<'))) | (simd.eq(chunk, simd.splat(b'>')) | simd.eq(chunk, simd.splat(b'"'))))
-        while found != 0 {
-            let bit: u64 = int.widen(int.trailing_zeros(found))
-            found = found & (found - 1)
-            list.append(mut out, list.slice(raw, from, i + bit))
-            push_entity(mut out, raw[i + bit])
-            from = i + bit + 1
-        }
-        i += 16
-    }
-    if i < n && n >= 16 {
-        // The last sixteen bytes, without the ones the loop above has read.
-        let chunk: Simd[u8, 16] = list.lanes(raw, n - 16)
-        let seen = i + 16 - n
-        let mut found = simd.bitmask((simd.eq(chunk, simd.splat(b'&')) | simd.eq(chunk, simd.splat(
-            b'<'))) | (simd.eq(chunk, simd.splat(b'>')) | simd.eq(chunk, simd.splat(b'"')))) >>
-            seen << seen
-        while found != 0 {
-            let bit: u64 = int.widen(int.trailing_zeros(found))
-            found = found & (found - 1)
-            let k = n - 16 + bit
-            list.append(mut out, list.slice(raw, from, k))
-            push_entity(mut out, raw[k])
-            from = k + 1
-        }
-        i = n
-    }
-    while i < n {
-        let c = raw[i]
-        if c <= b'>' && (c == b'&' || c == b'<' || c == b'>' || c == b'"') {
-            list.append(mut out, list.slice(raw, from, i))
-            push_entity(mut out, c)
-            from = i + 1
-        }
-        i += 1
+    let mut from = 0u64
+    while let Some(at) = list.find_byte4(raw, from, n, b'&', b'<', b'>', b'"') {
+        list.append(mut out, list.slice(raw, from, at))
+        push_entity(mut out, raw[at])
+        from = at + 1
     }
     list.append(mut out, list.slice(raw, from, n))
 }
