@@ -76,7 +76,7 @@ fn checked(text: Bytes, kind: Kind) -> Result[(), RenderError] {
 }
 
 fn push_decimal(mut out: Bytes, n: u64) {
-    let mut digits: Inline[u8, 64] =[0; 64]
+    let mut digits: Inline[u8, 64] = [0; 64]
     let start = int.radix_digits(n, 10, mut digits)
     list.reserve(mut out, 64 - start)
     let _ = bytebuf.append_inline(mut out, digits, start, 64)
@@ -140,8 +140,8 @@ fn safe_destination(raw: Bytes) -> bool {
             return false
         }
         if c == b':' {
-            if scheme_is(raw, k, string.as_bytes("http")) || scheme_is(raw, k, string.as_bytes(
-                "https")) {
+            if scheme_is(raw, k, string.as_bytes("http")) || scheme_is(raw, k,
+                string.as_bytes("https")) {
                 return names_host(raw, k + 1)
             }
             return scheme_is(raw, k, string.as_bytes("mailto")) || scheme_is(raw, k,

@@ -891,8 +891,8 @@ fn adversarial_tree(image: bool, address: String) -> markdown.Tree {
         Link(target, title)
     }, 3, 0))
     list.push(mut nodes, leaf(Text(markdown.Slice(start: a, end: a + 1)), 0, 4))
-    list.push(mut nodes, leaf(HtmlInline(markdown.Slice(start: a + 1, end: string.byte_len(text))),
-        0, 0))
+    list.push(mut nodes,
+        leaf(HtmlInline(markdown.Slice(start: a + 1, end: string.byte_len(text))), 0, 0))
     markdown.Tree(nodes: take nodes, text: take text)
 }
 
@@ -914,7 +914,7 @@ fn adversarial_trees_are_safe() -> Result[(), String] {
                 string.push_char(mut address, c)
                 string.push(mut address, "javascript:alert(1)")
             }
-            for image in[false, true] {
+            for image in [false, true] {
                 let mut out: Bytes = list.new()
                 if let Ok(_) = markdown.render(mut out, adversarial_tree(image, address), Omit) {
                     omit_is_safe(out)?
@@ -1117,8 +1117,9 @@ fn omit_output_is_safe() -> Result[(), ()] {
     }
     let mut config = std.prop.config()
     config.cases = 2000
-    std.prop.check(config, std.prop.map(std.prop.list_of(std.prop.u64_in(0, PIECES - 1), 0, 16),
-        assemble), safety_law)?
+    std.prop.check(config,
+        std.prop.map(std.prop.list_of(std.prop.u64_in(0, PIECES - 1), 0, 16), assemble),
+        safety_law)?
     std.prop.check(config, std.prop.string_of(std.prop.char_in('\0', '\u{2100}'), 0, 24),
         safety_law)
 }
