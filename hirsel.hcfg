@@ -2,12 +2,19 @@ pkg_v1.Workspace(
     members: ["examples"],
     root_package: Some(Package(
         name: "hirsel.ai/markdown",
-        version: "1.0.1",
-        min_hirsel: "0.4.4",
-        description: Some("CommonMark 0.31.2 parser and HTML renderer: a flat node tree with byte spans, rendered safely for untrusted input."),
+        version: "1.0.2",
+        min_hirsel: "0.5.0",
+        description: Some(
+            "CommonMark 0.31.2 parser and HTML renderer: a flat node tree with byte spans, rendered safely for untrusted input.",
+        ),
         charge: ChargeV1,
         sources: [("markdown.hirsel", "markdown"), ("render.hirsel", "markdown")],
         dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
-        tests: Some(Tests(sources: [("laws.hirsel", "laws")], root_limit: Some(67108864), grants: [], runs: [])),
+        tests: Some(Tests(
+            sources: [("laws.hirsel", "laws")],
+            root_limit: Some(67108864),
+            grants: [],
+            runs: [],
+        )),
     )),
 )
