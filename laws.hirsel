@@ -63,15 +63,20 @@ fn wiki_spans() -> bool {
     let wiki = tree.nodes[paragraph.first]
     let other = tree.nodes[tree.nodes[wiki.next].next]
     let end = string.byte_len(source)
-    let sections = heading.kind == Heading(1, markdown.Span(start: 0, end: last.span.start)) &&
-        sub.kind == Heading(2, markdown.Span(start: sub.span.start, end: last.span.start)) &&
-        last.kind == Heading(1, markdown.Span(start: last.span.start, end))
-    sections && heading.span == markdown.Span(start: 0, end: 5) && wiki.span == markdown.Span(
-        start: 9, end: 21) && wiki.kind == Wikilink(markdown.Span(start: 11, end: 14),
-        markdown.Span(start: 15, end: 19)) && labelled(tree, wiki, "💡") && slice_is(source,
-        markdown.Span(start: 11, end: 14), "Té") && slice_is(source, other.span, "[[Next]]") &&
-        other.kind == Wikilink(markdown.Span(start: 28, end: 32), markdown.Span(start: 28,
-        end: 32)) && labelled(tree, other, "Next")
+    let sections = heading.kind == Heading(1, markdown.Span(start: 0, end: last.span.start))
+        && sub.kind == Heading(2, markdown.Span(start: sub.span.start, end: last.span.start))
+        && last.kind == Heading(1, markdown.Span(start: last.span.start, end))
+    sections
+        && heading.span == markdown.Span(start: 0, end: 5)
+        && wiki.span == markdown.Span(start: 9, end: 21)
+        && wiki.kind
+            == Wikilink(markdown.Span(start: 11, end: 14), markdown.Span(start: 15, end: 19))
+        && labelled(tree, wiki, "💡")
+        && slice_is(source, markdown.Span(start: 11, end: 14), "Té")
+        && slice_is(source, other.span, "[[Next]]")
+        && other.kind
+            == Wikilink(markdown.Span(start: 28, end: 32), markdown.Span(start: 28, end: 32))
+        && labelled(tree, other, "Next")
 }
 
 fn refuses_nesting(source: String, depth: u64) -> bool {
@@ -97,8 +102,10 @@ fn refuses_limits() -> bool {
     string.push_repeat(mut deeply_nested, "*", 512)
     string.push(mut deeply_nested, "text")
     string.push_repeat(mut deeply_nested, "*", 512)
-    source_ok && work_ok && refuses_nesting("> > > > > hi", 4) && refuses_nesting(deeply_nested,
-        4096)
+    source_ok
+        && work_ok
+        && refuses_nesting("> > > > > hi", 4)
+        && refuses_nesting(deeply_nested, 4096)
 }
 
 fn commonmark_examples() -> Result[(), ()] {
@@ -122,8 +129,9 @@ fn commonmark_examples() -> Result[(), ()] {
 }
 
 fn span_valid(source: String, extent: markdown.Span) -> bool {
-    extent.start <= extent.end && string.is_boundary(source, extent.start) && string.is_boundary(
-        source, extent.end)
+    extent.start <= extent.end
+        && string.is_boundary(source, extent.start)
+        && string.is_boundary(source, extent.end)
 }
 
 fn spans_valid(source: String, nodes: List[markdown.Node]) -> bool {
@@ -161,8 +169,8 @@ fn reference_span() -> bool {
     }
     let link = tree.nodes[tree.nodes[tree.nodes[0].first].first]
     if let Link(destination, _) = link.kind {
-        if string.slice(tree.text, destination.start, destination.end) != "/url" || link.span !=
-            markdown.Span(start: 0, end: 3) {
+        if string.slice(tree.text, destination.start, destination.end) != "/url"
+            || link.span != markdown.Span(start: 0, end: 3) {
             return false
         }
     } else {
@@ -433,8 +441,10 @@ fn reference(src: Bytes, amp: u64, mut into: Bytes, in_value: bool) -> u64 {
             // A legacy name without `;` inside an attribute value is text when `=` or an
             // alphanumeric follows.
             let legacy = k >= 13
-            if legacy && in_value && after < n && (src[after] == b'=' || alpha(src[after]) || digit(
-                src[after])) {
+            if legacy
+                && in_value
+                && after < n
+                && (src[after] == b'=' || alpha(src[after]) || digit(src[after])) {
                 break
             }
             utf8(mut into, ref_code(k))
@@ -447,15 +457,19 @@ fn reference(src: Bytes, amp: u64, mut into: Bytes, in_value: bool) -> u64 {
 
 // 0 for an ordinary element, 1 for RCDATA, 2 for RAWTEXT. Script data is read as RAWTEXT:
 fn raw_kind(tag: Bytes) -> u64 {
-    if starts(tag, 0, "title") && list.len(tag) == 5 || starts(tag, 0, "textarea") && list.len(
-        tag) == 8 {
+    if starts(tag, 0, "title") && list.len(tag) == 5
+        || starts(tag, 0, "textarea") && list.len(tag) == 8 {
         return 1
     }
     let n = list.len(tag)
-    if starts(tag, 0, "script") && n == 6 || starts(tag, 0, "style") && n == 5 || starts(tag, 0,
-        "xmp") && n == 3 || starts(tag, 0, "iframe") && n == 6 || starts(tag, 0, "noembed") && n ==
-        7 || starts(tag, 0, "noframes") && n == 8 || starts(tag, 0, "noscript") && n == 8 || starts(
-        tag, 0, "plaintext") && n == 9 {
+    if starts(tag, 0, "script") && n == 6
+        || starts(tag, 0, "style") && n == 5
+        || starts(tag, 0, "xmp") && n == 3
+        || starts(tag, 0, "iframe") && n == 6
+        || starts(tag, 0, "noembed") && n == 7
+        || starts(tag, 0, "noframes") && n == 8
+        || starts(tag, 0, "noscript") && n == 8
+        || starts(tag, 0, "plaintext") && n == 9 {
         return 2
     }
     0
@@ -469,8 +483,8 @@ fn closes(src: Bytes, at: u64, tag: Bytes) -> bool {
     if n == 9 || after >= list.len(src) || src[at + 1] != b'/' {
         return false
     }
-    starts_folded(src, at + 2, tag) && (space(src[after]) || src[after] == b'/' || src[after] ==
-        b'>')
+    starts_folded(src, at + 2, tag)
+        && (space(src[after]) || src[after] == b'/' || src[after] == b'>')
 }
 
 fn past_gt(src: Bytes, from: u64) -> u64 {
@@ -541,8 +555,15 @@ fn tag_done(mut lx: Lexer) {
 fn tokenize(input: Bytes) -> Doc {
     let src = newlines(input)
     let n = list.len(src)
-    let mut lx = Lexer(doc: Doc(tags: list.new(), other: 0), tag: blank_tag(), attr: list.new(),
-        value: list.new(), pending: false, raw: list.new(), state: Data)
+    let mut lx = Lexer(
+        doc: Doc(tags: list.new(), other: 0),
+        tag: blank_tag(),
+        attr: list.new(),
+        value: list.new(),
+        pending: false,
+        raw: list.new(),
+        state: Data,
+    )
     let mut i: u64 = 0
     while i < n {
         let c = src[i]
@@ -783,18 +804,33 @@ fn read_as_written(raw: Bytes) -> bool {
 }
 
 fn allowed_scheme(scheme: Bytes) -> bool {
-    word_is(scheme, "http") || word_is(scheme, "https") || word_is(scheme, "mailto") || word_is(
-        scheme, "tel")
+    word_is(scheme, "http")
+        || word_is(scheme, "https")
+        || word_is(scheme, "mailto")
+        || word_is(scheme, "tel")
 }
 
 // The elements `render` writes, from the README.
 fn allowed_element(name: Bytes) -> bool {
-    word_is(name, "p") || word_is(name, "h1") || word_is(name, "h2") || word_is(name, "h3") ||
-        word_is(name, "h4") || word_is(name, "h5") || word_is(name, "h6") || word_is(name,
-        "blockquote") || word_is(name, "ul") || word_is(name, "ol") || word_is(name, "li") ||
-        word_is(name, "pre") || word_is(name, "code") || word_is(name, "hr") || word_is(name,
-        "br") || word_is(name, "a") || word_is(name, "img") || word_is(name, "em") || word_is(name,
-        "strong")
+    word_is(name, "p")
+        || word_is(name, "h1")
+        || word_is(name, "h2")
+        || word_is(name, "h3")
+        || word_is(name, "h4")
+        || word_is(name, "h5")
+        || word_is(name, "h6")
+        || word_is(name, "blockquote")
+        || word_is(name, "ul")
+        || word_is(name, "ol")
+        || word_is(name, "li")
+        || word_is(name, "pre")
+        || word_is(name, "code")
+        || word_is(name, "hr")
+        || word_is(name, "br")
+        || word_is(name, "a")
+        || word_is(name, "img")
+        || word_is(name, "em")
+        || word_is(name, "strong")
 }
 
 // The attributes each of them may carry.
@@ -885,14 +921,23 @@ fn adversarial_tree(image: bool, address: String) -> markdown.Tree {
     list.push(mut nodes, leaf(Paragraph, 2, 0))
     let target = markdown.Slice(start: 0, end: a)
     let title = markdown.Slice(start: a, end: a)
-    list.push(mut nodes, leaf(if image {
-        Image(target, title)
-    } else {
-        Link(target, title)
-    }, 3, 0))
+    list.push(
+        mut nodes,
+        leaf(
+            if image {
+                Image(target, title)
+            } else {
+                Link(target, title)
+            },
+            3,
+            0,
+        ),
+    )
     list.push(mut nodes, leaf(Text(markdown.Slice(start: a, end: a + 1)), 0, 4))
-    list.push(mut nodes,
-        leaf(HtmlInline(markdown.Slice(start: a + 1, end: string.byte_len(text))), 0, 0))
+    list.push(
+        mut nodes,
+        leaf(HtmlInline(markdown.Slice(start: a + 1, end: string.byte_len(text))), 0, 0),
+    )
     markdown.Tree(nodes: take nodes, text: take text)
 }
 
@@ -1117,11 +1162,16 @@ fn omit_output_is_safe() -> Result[(), ()] {
     }
     let mut config = std.prop.config()
     config.cases = 2000
-    std.prop.check(config,
+    std.prop.check(
+        config,
         std.prop.map(std.prop.list_of(std.prop.u64_in(0, PIECES - 1), 0, 16), assemble),
-        safety_law)?
-    std.prop.check(config, std.prop.string_of(std.prop.char_in('\0', '\u{2100}'), 0, 24),
-        safety_law)
+        safety_law,
+    )?
+    std.prop.check(
+        config,
+        std.prop.string_of(std.prop.char_in('\0', '\u{2100}'), 0, 24),
+        safety_law,
+    )
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1152,8 +1202,12 @@ fn leaf(take kind: markdown.Kind, first: u64, next: u64) -> markdown.Node {
 }
 
 // A refused tree leaves `out` as it was, after text was already written for it.
-fn refusal(mut bad: String, label: String, take nodes: List[markdown.Node],
-    want: markdown.RenderError) {
+fn refusal(
+    mut bad: String,
+    label: String,
+    take nodes: List[markdown.Node],
+    want: markdown.RenderError,
+) {
     let mut out: Bytes = list.new()
     list.append(mut out, b"seed<")
     let tree = markdown.Tree(nodes: take nodes, text: "ab")
@@ -1171,28 +1225,67 @@ fn exact_output() -> Result[(), ()] {
     let mut bad = string.new()
     renders_to(mut bad, "<script>alert(1)</script>\n", Omit, "")
     renders_to(mut bad, "a <b onclick=\"x\">c</b> d\n", Omit, "<p>a c d</p>\n")
-    renders_to(mut bad, "[x](javascript:alert(1)) [y](JaVaScRiPt:alert(1))\n", Omit,
-        "<p><a href=\"\">x</a> <a href=\"\">y</a></p>\n")
-    renders_to(mut bad, "[x](&#106;avascript&colon;alert(1))\n", Omit,
-        "<p><a href=\"\">x</a></p>\n")
+    renders_to(
+        mut bad,
+        "[x](javascript:alert(1)) [y](JaVaScRiPt:alert(1))\n",
+        Omit,
+        "<p><a href=\"\">x</a> <a href=\"\">y</a></p>\n",
+    )
+    renders_to(
+        mut bad,
+        "[x](&#106;avascript&colon;alert(1))\n",
+        Omit,
+        "<p><a href=\"\">x</a></p>\n",
+    )
     renders_to(mut bad, "[x](<java\tscript:alert(1)>)\n", Omit, "<p><a href=\"\">x</a></p>\n")
-    renders_to(mut bad, "<javascript:alert(1)>\n", Omit,
-        "<p><a href=\"\">javascript:alert(1)</a></p>\n")
-    renders_to(mut bad, "![a \"b\" <c>](data:text/html,x \"t&t\")\n", Omit,
-        "<p><img src=\"\" alt=\"a &quot;b&quot; \" title=\"t&amp;t\" /></p>\n")
-    renders_to(mut bad,
-        "[x]: vbscript:msgbox(1)\n\n[x] and [y](https://example.com/a?b=1&c=2 \"T\")\n", Omit,
-        "<p><a href=\"\">x</a> and <a href=\"https://example.com/a?b=1&amp;c=2\" title=\"T\">y</a></p>\n")
-    renders_to(mut bad, "[m](mailto:a@b.c) [t](tel:+1) [r](../p#f) [h](http:evil)\n", Omit,
-        "<p><a href=\"mailto:a@b.c\">m</a> <a href=\"tel:+1\">t</a> <a href=\"../p#f\">r</a> <a href=\"\">h</a></p>\n")
-    renders_to(mut bad, "[x](//evil.example/p) [y](///p)\n", Omit,
-        "<p><a href=\"//evil.example/p\">x</a> <a href=\"\">y</a></p>\n")
-    renders_to(mut bad, "```\"><script>\n<b>&\n```\n", Omit,
-        "<pre><code class=\"language-&quot;&gt;&lt;script&gt;\">&lt;b&gt;&amp;\n</code></pre>\n")
-    renders_to(mut bad, "1. a\n\n   <div>x</div>\n\n2. b\n", Omit,
-        "<ol>\n<li>\n<p>a</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ol>\n")
-    renders_to(mut bad, "[x](javascript:alert(1)) <b>\n", Trusted,
-        "<p><a href=\"javascript:alert(1)\">x</a> <b></p>\n")
+    renders_to(
+        mut bad,
+        "<javascript:alert(1)>\n",
+        Omit,
+        "<p><a href=\"\">javascript:alert(1)</a></p>\n",
+    )
+    renders_to(
+        mut bad,
+        "![a \"b\" <c>](data:text/html,x \"t&t\")\n",
+        Omit,
+        "<p><img src=\"\" alt=\"a &quot;b&quot; \" title=\"t&amp;t\" /></p>\n",
+    )
+    renders_to(
+        mut bad,
+        "[x]: vbscript:msgbox(1)\n\n[x] and [y](https://example.com/a?b=1&c=2 \"T\")\n",
+        Omit,
+        "<p><a href=\"\">x</a> and <a href=\"https://example.com/a?b=1&amp;c=2\" title=\"T\">y</a></p>\n",
+    )
+    renders_to(
+        mut bad,
+        "[m](mailto:a@b.c) [t](tel:+1) [r](../p#f) [h](http:evil)\n",
+        Omit,
+        "<p><a href=\"mailto:a@b.c\">m</a> <a href=\"tel:+1\">t</a> <a href=\"../p#f\">r</a> <a href=\"\">h</a></p>\n",
+    )
+    renders_to(
+        mut bad,
+        "[x](//evil.example/p) [y](///p)\n",
+        Omit,
+        "<p><a href=\"//evil.example/p\">x</a> <a href=\"\">y</a></p>\n",
+    )
+    renders_to(
+        mut bad,
+        "```\"><script>\n<b>&\n```\n",
+        Omit,
+        "<pre><code class=\"language-&quot;&gt;&lt;script&gt;\">&lt;b&gt;&amp;\n</code></pre>\n",
+    )
+    renders_to(
+        mut bad,
+        "1. a\n\n   <div>x</div>\n\n2. b\n",
+        Omit,
+        "<ol>\n<li>\n<p>a</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ol>\n",
+    )
+    renders_to(
+        mut bad,
+        "[x](javascript:alert(1)) <b>\n",
+        Trusted,
+        "<p><a href=\"javascript:alert(1)\">x</a> <b></p>\n",
+    )
     let mut back: List[markdown.Node] = list.new()
     list.push(mut back, leaf(Document, 1, 0))
     list.push(mut back, leaf(Text(markdown.Slice(start: 0, end: 1)), 0, 2))

@@ -1,3 +1,9 @@
+//! CommonMark 0.31.2 parser and safe HTML renderer.
+//!
+//! Parses Markdown into a flat indexed `Tree` with byte `Span`s under explicit
+//! `ParseBudget` and `Dialect` settings (`parse`), and renders HTML with
+//! configurable `RawHtml` policy (`render`).
+
 // CommonMark 0.31.2 parser adapted from the original Hirsel std implementation.
 // Block and delimiter algorithms adapted from commonmark.js.
 // Copyright (c) 2014 John MacFarlane. BSD-2-Clause, see NOTICES.md.
@@ -173,10 +179,34 @@ type Parser {
 }
 
 fn block(tag: u8) -> Block {
-    Block(kind: tag, open: true, flag: false, tight: true, marker: 0, html: 0, decoded: false,
-        number: 0, parent: 0, first: 0, last: 0, next: 0, depth: 1, indent: 0, padding: 0, fence: 0,
-        start_line: 0, end_line: 0, start: thin(ABSENT), end: 0, a: 0, b: 0, seg: 0, segs: 0, ia: 0,
-        ib: 0)
+    Block(
+        kind: tag,
+        open: true,
+        flag: false,
+        tight: true,
+        marker: 0,
+        html: 0,
+        decoded: false,
+        number: 0,
+        parent: 0,
+        first: 0,
+        last: 0,
+        next: 0,
+        depth: 1,
+        indent: 0,
+        padding: 0,
+        fence: 0,
+        start_line: 0,
+        end_line: 0,
+        start: thin(ABSENT),
+        end: 0,
+        a: 0,
+        b: 0,
+        seg: 0,
+        segs: 0,
+        ia: 0,
+        ib: 0,
+    )
 }
 
 fn byte(s: Bytes, at: u64) -> u8 {
@@ -278,8 +308,12 @@ fn run(s: Bytes, at: u64, c: u8) -> u64 {
     end - at
 }
 
-fn new_child(mut budget: ParseState, mut p: Parser, parent: u64, tag: u8) -> Result[u64,
-    ParseLimit] {
+fn new_child(
+    mut budget: ParseState,
+    mut p: Parser,
+    parent: u64,
+    tag: u8,
+) -> Result[u64, ParseLimit] {
     let depth = wide(p.blocks[parent].depth) + 1
     if depth > budget.nesting {
         return Error(Nesting)
@@ -395,8 +429,10 @@ fn add_line(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(), Pa
     }
     list.append(mut p.text, list.slice(line, p.offset, size(line)))
     list.push(mut p.text, 10u8)
-    list.push(mut p.segs,
-        Seg(at: thin(at), src: thin(p.ls + p.offset), pad: thin(pad), term: thin(p.term)))
+    list.push(
+        mut p.segs,
+        Seg(at: thin(at), src: thin(p.ls + p.offset), pad: thin(pad), term: thin(p.term)),
+    )
     p.blocks[tip].segs += 1
     p.blocks[tip].b = thin(list.len(p.text))
     extend_blocks(mut p, line, tip)
@@ -481,16 +517,20 @@ fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Resul
                     let (ia, ib) = unescape(list.slice(p.text, 0, hi), 0, lo, mut p.extra, true)
                     let decoded = ia >= EXTRA
                     p.blocks[id].decoded = decoded
-                    p.blocks[id].ia = thin(if decoded {
-                        ia - EXTRA
-                    } else {
-                        ia
-                    })
-                    p.blocks[id].ib = thin(if decoded {
-                        ib - EXTRA
-                    } else {
-                        ib
-                    })
+                    p.blocks[id].ia = thin(
+                        if decoded {
+                            ia - EXTRA
+                        } else {
+                            ia
+                        },
+                    )
+                    p.blocks[id].ib = thin(
+                        if decoded {
+                            ib - EXTRA
+                        } else {
+                            ib
+                        },
+                    )
                     p.blocks[id].a = thin(newline + 1)
                 },
                 None => {
@@ -534,8 +574,8 @@ fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Resul
             let mut child = wide(p.blocks[item].first)
             while child != 0 {
                 let following = wide(p.blocks[child].next)
-                if following != 0 && wide(p.blocks[child].end_line) + 1 < wide(
-                    p.blocks[following].start_line) {
+                if following != 0
+                    && wide(p.blocks[child].end_line) + 1 < wide(p.blocks[following].start_line) {
                     tight = false
                 }
                 child = following
@@ -575,8 +615,12 @@ fn close_unmatched(mut budget: ParseState, mut p: Parser) -> Result[(), ParseLim
     Ok(())
 }
 
-fn add_block(mut budget: ParseState, mut p: Parser, line: Bytes, tag: u8) -> Result[u64,
-    ParseLimit] {
+fn add_block(
+    mut budget: ParseState,
+    mut p: Parser,
+    line: Bytes,
+    tag: u8,
+) -> Result[u64, ParseLimit] {
     while !can_contain(p.blocks[p.tip].kind, tag) {
         let close_id = p.tip
         let close_line = p.line_number - 1
@@ -664,8 +708,8 @@ fn html_tag_end(s: Bytes, at: u64, mut missing: Inline[bool, 4]) -> u64 {
             return at
         }
         i += 1
-        while alpha_numeric(byte(s, i)) || list.contains(string.as_bytes("_:.-"), byte(s, i)) && i <
-            size(s) {
+        while alpha_numeric(byte(s, i))
+            || list.contains(string.as_bytes("_:.-"), byte(s, i)) && i < size(s) {
             i += 1
         }
         let after_name = i
@@ -689,8 +733,9 @@ fn html_tag_end(s: Bytes, at: u64, mut missing: Inline[bool, 4]) -> u64 {
                 i += 1
             } else {
                 let start = i
-                while i < size(s) && !whitespace(s[i]) && !list.contains(string.as_bytes("\"'=<>`"),
-                    s[i]) {
+                while i < size(s)
+                    && !whitespace(s[i])
+                    && !list.contains(string.as_bytes("\"'=<>`"), s[i]) {
                     i += 1
                 }
                 if i == start {
@@ -739,8 +784,9 @@ fn html_block_type(s: Bytes, paragraph: bool) -> u8 {
         end += 1
     }
     let delim = byte(s, end)
-    if begin == 1 && (delim == 0 || delim == 62 || whitespace(delim)) && tag_in(s, begin, end,
-        string.as_bytes("script|pre|style|textarea|")) {
+    if begin == 1
+        && (delim == 0 || delim == 62 || whitespace(delim))
+        && tag_in(s, begin, end, string.as_bytes("script|pre|style|textarea|")) {
         return 1
     }
     if starts(s, 0, string.as_bytes("<!--")) {
@@ -755,9 +801,16 @@ fn html_block_type(s: Bytes, paragraph: bool) -> u8 {
     if starts(s, 0, string.as_bytes("<![CDATA[")) {
         return 5
     }
-    if (delim == 0 || delim == 62 || whitespace(delim) || starts(s, end, string.as_bytes("/>"))) &&
-        end > begin && tag_in(s, begin, end, string.as_bytes(
-        "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|search|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul|")) {
+    if (delim == 0 || delim == 62 || whitespace(delim) || starts(s, end, string.as_bytes("/>")))
+        && end > begin
+        && tag_in(
+            s,
+            begin,
+            end,
+            string.as_bytes(
+                "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|search|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul|",
+            ),
+        ) {
         return 6
     }
     if !paragraph {
@@ -788,9 +841,10 @@ fn contains_lower(s: Bytes, pat: Bytes) -> bool {
 
 fn html_closed(s: Bytes, tag: u8) -> bool {
     if tag == 1 {
-        contains_lower(s, string.as_bytes("</script>")) || contains_lower(s,
-            string.as_bytes("</pre>")) || contains_lower(s, string.as_bytes("</style>")) ||
-            contains_lower(s, string.as_bytes("</textarea>"))
+        contains_lower(s, string.as_bytes("</script>"))
+            || contains_lower(s, string.as_bytes("</pre>"))
+            || contains_lower(s, string.as_bytes("</style>"))
+            || contains_lower(s, string.as_bytes("</textarea>"))
     } else if tag == 2 {
         contains(s, string.as_bytes("-->"))
     } else if tag == 3 {
@@ -847,8 +901,12 @@ fn list_marker(s: Bytes, paragraph: bool) -> Option[(u64, u8, u64, bool)] {
     Some((n, byte(s, n - 1), start, ordered))
 }
 
-fn continue_block(mut budget: ParseState, mut p: Parser, line: Bytes, id: u64) -> Result[u8,
-    ParseLimit] {
+fn continue_block(
+    mut budget: ParseState,
+    mut p: Parser,
+    line: Bytes,
+    id: u64,
+) -> Result[u8, ParseLimit] {
     let tag = p.blocks[id].kind
     if tag == 0 || tag == 4 {
         return Ok(0)
@@ -904,24 +962,32 @@ fn continue_block(mut budget: ParseState, mut p: Parser, line: Bytes, id: u64) -
         return Ok(0)
     }
     if tag == 7 {
-        return Ok(if p.blank && p.blocks[id].html >= 6 {
-            1
-        } else {
-            0
-        })
+        return Ok(
+            if p.blank && p.blocks[id].html >= 6 {
+                1
+            } else {
+                0
+            },
+        )
     }
     if tag == 1 {
-        return Ok(if p.blank {
-            1
-        } else {
-            0
-        })
+        return Ok(
+            if p.blank {
+                1
+            } else {
+                0
+            },
+        )
     }
     Ok(1)
 }
 
-fn start_block(mut budget: ParseState, mut p: Parser, line: Bytes, container: u64) -> Result[u8,
-    ParseLimit] {
+fn start_block(
+    mut budget: ParseState,
+    mut p: Parser,
+    line: Bytes,
+    container: u64,
+) -> Result[u8, ParseLimit] {
     let from = p.nonspace
     let length = size(line)
     let c = byte(line, from)
@@ -957,8 +1023,10 @@ fn start_block(mut budget: ParseState, mut p: Parser, line: Bytes, container: u6
                 admit(mut budget, 1)?
                 let at = list.len(p.text)
                 list.append(mut p.text, list.slice(line, lo, stop))
-                list.push(mut p.segs,
-                    Seg(at: thin(at), src: thin(p.ls + lo), pad: 0, term: thin(p.ls + stop)))
+                list.push(
+                    mut p.segs,
+                    Seg(at: thin(at), src: thin(p.ls + lo), pad: 0, term: thin(p.ls + stop)),
+                )
                 p.blocks[id].segs = 1
                 p.blocks[id].b = thin(list.len(p.text))
                 p.offset = length
@@ -979,8 +1047,10 @@ fn start_block(mut budget: ParseState, mut p: Parser, line: Bytes, container: u6
             }
         }
         if c == 60 {
-            let ht = html_block_type(list.slice(line, from, length), p.blocks[container].kind ==
-                1 || !p.closed && !p.blank && p.blocks[p.tip].kind == 1)
+            let ht = html_block_type(
+                list.slice(line, from, length),
+                p.blocks[container].kind == 1 || !p.closed && !p.blank && p.blocks[p.tip].kind == 1,
+            )
             if ht != 0 {
                 close_unmatched(mut budget, mut p)?
                 let id = add_block(mut budget, mut p, line, 7)?
@@ -1014,8 +1084,9 @@ fn start_block(mut budget: ParseState, mut p: Parser, line: Bytes, container: u6
             return Ok(2)
         }
         if c == 42 || c == 43 || c == 45 || int.is_ascii_digit(c) {
-            if let Some((marker_length, marker, start, ordered)) = list_marker(
-                list.slice(line, from, length), p.blocks[container].kind == 1) {
+            if let Some(
+                (marker_length, marker, start, ordered),
+            ) = list_marker(list.slice(line, from, length), p.blocks[container].kind == 1) {
                 let indent = p.indent
                 advance_nonspace(mut p)
                 advance(mut p, line, marker_length, true)
@@ -1040,8 +1111,9 @@ fn start_block(mut budget: ParseState, mut p: Parser, line: Bytes, container: u6
                 }
                 close_unmatched(mut budget, mut p)?
                 let mut owner = p.tip
-                if p.blocks[owner].kind != 4 || p.blocks[owner].marker != marker ||
-                    p.blocks[owner].flag != ordered {
+                if p.blocks[owner].kind != 4
+                    || p.blocks[owner].marker != marker
+                    || p.blocks[owner].flag != ordered {
                     owner = add_block(mut budget, mut p, line, 4)?
                     p.blocks[owner].marker = marker
                     p.blocks[owner].flag = ordered
@@ -1104,8 +1176,8 @@ fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(),
         let tag = p.blocks[container].kind
         if tag == 1 || tag == 6 || tag == 7 {
             add_line(mut budget, mut p, line)?
-            if tag == 7 && html_closed(list.slice(line, p.offset, size(line)),
-                p.blocks[container].html) {
+            if tag == 7
+                && html_closed(list.slice(line, p.offset, size(line)), p.blocks[container].html) {
                 let close_id = container
                 let close_line = p.line_number
                 finish_at(mut budget, close_id, close_line, mut p)?
@@ -1283,9 +1355,12 @@ fn uri_byte(s: Bytes, extra: Bytes, decoded: bool, i: u64) -> u8 {
 
 fn uri_plain(s: Bytes, extra: Bytes, decoded: bool, i: u64, b: u64) -> bool {
     let c = uri_byte(s, extra, decoded, i)
-    alpha_numeric(c) || list.contains(string.as_bytes(";/?:@&=+$,-_.!~*'()#"), c) || c == 37 && i +
-        2 < b && int.ascii_digit(uri_byte(s, extra, decoded, i + 1), 16) != None && int.ascii_digit(
-        uri_byte(s, extra, decoded, i + 2), 16) != None
+    alpha_numeric(c)
+        || list.contains(string.as_bytes(";/?:@&=+$,-_.!~*'()#"), c)
+        || c == 37
+            && i + 2 < b
+            && int.ascii_digit(uri_byte(s, extra, decoded, i + 1), 16) != None
+            && int.ascii_digit(uri_byte(s, extra, decoded, i + 2), 16) != None
 }
 
 // Percent-encodes a text range of `s` or of `extra`, as commonmark.js normalizeURI does.
@@ -1485,8 +1560,14 @@ fn line_end(s: Bytes, at: u64) -> Option[u64] {
 
 // A link reference definition at the start of `s`, whose first byte is text offset `base`.
 // Returns the bytes it takes, or zero.
-fn reference(mut budget: ParseState, s: Bytes, base: u64, mut extra: Bytes, mut refs: Map[String,
-    Reference], mut label: String) -> Result[u64, ParseLimit] {
+fn reference(
+    mut budget: ParseState,
+    s: Bytes,
+    base: u64,
+    mut extra: Bytes,
+    mut refs: Map[String, Reference],
+    mut label: String,
+) -> Result[u64, ParseLimit] {
     let n = label_end(s, 0)
     if n == 0 || byte(s, n) != 58 {
         return Ok(0)
@@ -1531,8 +1612,14 @@ fn remove_references(mut budget: ParseState, mut p: Parser, id: u64) -> Result[b
     let b = wide(p.blocks[id].b)
     let mut a = first
     while a < b && p.text[a] == 91 {
-        let n = reference(mut budget, list.slice(p.text, a, b), a, mut p.extra, mut p.refs,
-            mut p.label)?
+        let n = reference(
+            mut budget,
+            list.slice(p.text, a, b),
+            a,
+            mut p.extra,
+            mut p.refs,
+            mut p.label,
+        )?
         if n == 0 {
             break
         }
@@ -1631,8 +1718,10 @@ type Ip {
 // The source span of subject bytes `x .. y`.
 fn origin(s: Bytes, segs: List[Seg], ip: Ip, x: u64, y: u64) -> (u64, u64) {
     if x < y {
-        (src_start(segs, ip.seg_lo, ip.seg_hi, ip.base + x), src_end(segs, ip.seg_lo, ip.seg_hi,
-            ip.base + y - 1, s[y - 1]))
+        (
+            src_start(segs, ip.seg_lo, ip.seg_hi, ip.base + x),
+            src_end(segs, ip.seg_lo, ip.seg_hi, ip.base + y - 1, s[y - 1]),
+        )
     } else if x > 0 {
         let end = src_end(segs, ip.seg_lo, ip.seg_hi, ip.base + x - 1, s[x - 1])
         (end, end)
@@ -1642,14 +1731,38 @@ fn origin(s: Bytes, segs: List[Seg], ip: Ip, x: u64, y: u64) -> (u64, u64) {
     }
 }
 
-fn inode(mut budget: ParseState, mut ip: Ip, parent: u64, kind: u8, a: u64, b: u64, extent: (u64,
-    u64)) -> Result[u64, ParseLimit] {
+fn inode(
+    mut budget: ParseState,
+    mut ip: Ip,
+    parent: u64,
+    kind: u8,
+    a: u64,
+    b: u64,
+    extent: (u64, u64),
+) -> Result[u64, ParseLimit] {
     admit(mut budget, 1)?
     let (s, e) = extent
     let id = list.len(ip.nodes)
     let prev = ip.nodes[parent].last
-    list.push(mut ip.nodes, Inode(kind, parent, first: 0, last: 0, next: 0, prev, a, b, s, e, ia: 0,
-        ib: 0, ta: 0, tb: 0))
+    list.push(
+        mut ip.nodes,
+        Inode(
+            kind,
+            parent,
+            first: 0,
+            last: 0,
+            next: 0,
+            prev,
+            a,
+            b,
+            s,
+            e,
+            ia: 0,
+            ib: 0,
+            ta: 0,
+            tb: 0,
+        ),
+    )
     if prev != 0 {
         ip.nodes[prev].next = id
     } else {
@@ -1660,8 +1773,14 @@ fn inode(mut budget: ParseState, mut ip: Ip, parent: u64, kind: u8, a: u64, b: u
 }
 
 // A text node for subject bytes `x .. y`.
-fn text_node(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], x: u64, y: u64) ->
-    Result[u64, ParseLimit] {
+fn text_node(
+    mut budget: ParseState,
+    mut ip: Ip,
+    s: Bytes,
+    segs: List[Seg],
+    x: u64,
+    y: u64,
+) -> Result[u64, ParseLimit] {
     let extent = origin(s, segs, ip, x, y)
     let a = ip.base + x
     let b = ip.base + y
@@ -1744,9 +1863,9 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
         let index = marker_base + flanking_class + ip.delimiters[closer].original % 3
         let mut opener = ip.delimiters[closer].prev
         while opener > bottom && opener > bounds[index] {
-            let odd = (ip.delimiters[closer].opens || ip.delimiters[opener].closes) &&
-                ip.delimiters[closer].original % 3 != 0 && (ip.delimiters[closer].original +
-                ip.delimiters[opener].original) % 3 == 0
+            let odd = (ip.delimiters[closer].opens || ip.delimiters[opener].closes)
+                && ip.delimiters[closer].original % 3 != 0
+                && (ip.delimiters[closer].original + ip.delimiters[opener].original) % 3 == 0
             if ip.delimiters[opener].marker == marker && ip.delimiters[opener].opens && !odd {
                 break
             }
@@ -1777,11 +1896,19 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
         ip.nodes[right].s += used
         let extent = (ip.nodes[left].e, ip.nodes[right].s)
         let parent = ip.nodes[left].parent
-        let emph = inode(mut budget, mut ip, parent, if used == 1 {
-            14
-        } else {
-            15
-        }, 0, 0, extent)?
+        let emph = inode(
+            mut budget,
+            mut ip,
+            parent,
+            if used == 1 {
+                14
+            } else {
+                15
+            },
+            0,
+            0,
+            extent,
+        )?
         let mut current = ip.nodes[left].next
         while current != right && current != 0 && current != emph {
             let following = ip.nodes[current].next
@@ -1832,8 +1959,10 @@ fn scalar_at(s: Bytes, pos: u64) -> char {
     } else if lead < 0xf0 {
         ((lead & 0x0f) << 12) | (continuation(s, pos + 1) << 6) | continuation(s, pos + 2)
     } else {
-        ((lead & 0x07) << 18) | (continuation(s, pos + 1) << 12) | (continuation(s, pos + 2) << 6) |
-            continuation(s, pos + 3)
+        ((lead & 0x07) << 18)
+            | (continuation(s, pos + 1) << 12)
+            | (continuation(s, pos + 2) << 6)
+            | continuation(s, pos + 3)
     }
     match char.from_u32(code) {
         Some(c) => c,
@@ -1864,8 +1993,12 @@ fn adjacent_class(s: Bytes, at: u64, previous: bool) -> (bool, bool) {
     (char.category(c) == Zs, unicode_punctuation(c))
 }
 
-fn handle_delimiter(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg]) -> Result[(),
-    ParseLimit] {
+fn handle_delimiter(
+    mut budget: ParseState,
+    mut ip: Ip,
+    s: Bytes,
+    segs: List[Seg],
+) -> Result[(), ParseLimit] {
     let c = s[ip.at]
     let n = run(s, ip.at, c)
     let (before_ws, before_punct) = adjacent_class(s, ip.at, true)
@@ -1882,8 +2015,19 @@ fn handle_delimiter(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg
             ip.delimiters[ip.top].next = d
         }
         admit(mut budget, 1)?
-        list.push(mut ip.delimiters, Delimiter(node: id, marker: c, count: n, original: n,
-            opens: opens, closes: closes, prev: ip.top, next: 0))
+        list.push(
+            mut ip.delimiters,
+            Delimiter(
+                node: id,
+                marker: c,
+                count: n,
+                original: n,
+                opens: opens,
+                closes: closes,
+                prev: ip.top,
+                next: 0,
+            ),
+        )
         ip.top = d
     }
     ip.at += n
@@ -1892,8 +2036,8 @@ fn handle_delimiter(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg
 
 fn email_address(s: Bytes) -> bool {
     let mut i: u64 = 0
-    while i < size(s) && (alpha_numeric(s[i]) || list.contains(
-        string.as_bytes(".!#$%&'*+/=?^_`{|}~-"), s[i])) {
+    while i < size(s)
+        && (alpha_numeric(s[i]) || list.contains(string.as_bytes(".!#$%&'*+/=?^_`{|}~-"), s[i])) {
         i += 1
     }
     if i == 0 || byte(s, i) != 64 {
@@ -1927,8 +2071,8 @@ fn uri_scheme(s: Bytes) -> bool {
         return false
     }
     let mut i: u64 = 1
-    while i < 32 && (alpha_numeric(byte(s, i)) || byte(s, i) == 43 || byte(s, i) == 46 || byte(s,
-        i) == 45) {
+    while i < 32
+        && (alpha_numeric(byte(s, i)) || byte(s, i) == 43 || byte(s, i) == 46 || byte(s, i) == 45) {
         i += 1
     }
     if i < 2 || byte(s, i) != 58 {
@@ -1943,8 +2087,13 @@ fn uri_scheme(s: Bytes) -> bool {
     true
 }
 
-fn close_bracket(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], refs: Map[String,
-    Reference]) -> Result[(), ParseLimit] {
+fn close_bracket(
+    mut budget: ParseState,
+    mut ip: Ip,
+    s: Bytes,
+    segs: List[Seg],
+    refs: Map[String, Reference],
+) -> Result[(), ParseLimit] {
     ip.at += 1
     let after = ip.at
     let Some(bracket) = list.pop(mut ip.brackets) else {
@@ -1961,8 +2110,9 @@ fn close_bracket(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], 
     let mut tb: u64 = 0
     let mut matched = false
     if byte(s, after) == 40 && ip.has_links {
-        if let Some((xa, xb, ya, yb, end)) = inline_link(s, ip.base, ip.link_ends, mut ip.extra,
-            after + 1) {
+        if let Some(
+            (xa, xb, ya, yb, end),
+        ) = inline_link(s, ip.base, ip.link_ends, mut ip.extra, after + 1) {
             da = xa
             db = xb
             ta = ya
@@ -2003,11 +2153,19 @@ fn close_bracket(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], 
     }
     let (_, close_end) = origin(s, segs, ip, after - 1, ip.at)
     let extent = (ip.nodes[bracket.node].s, close_end)
-    let id = inode(mut budget, mut ip, 0, if bracket.image {
-        17
-    } else {
-        16
-    }, 0, 0, extent)?
+    let id = inode(
+        mut budget,
+        mut ip,
+        0,
+        if bracket.image {
+            17
+        } else {
+            16
+        },
+        0,
+        0,
+        extent,
+    )?
     ip.nodes[id].ia = da
     ip.nodes[id].ib = db
     ip.nodes[id].ta = ta
@@ -2041,8 +2199,8 @@ fn next_special(s: Bytes, special: Bytes, at: u64) -> u64 {
         let chunk: Simd[u8, 16] = list.lanes(s, i)
         let brackets = simd.lt(simd.wrapping_sub(chunk, simd.splat(91u8)), simd.splat(3u8))
         let low = simd.lt(simd.wrapping_sub(chunk, simd.splat(95u8)), simd.splat(2u8))
-        let marks = (simd.eq(chunk, simd.splat(10u8)) | simd.eq(chunk, simd.splat(33u8))) |
-            (simd.eq(chunk, simd.splat(38u8)) | simd.eq(chunk, simd.splat(42u8)))
+        let marks = (simd.eq(chunk, simd.splat(10u8)) | simd.eq(chunk, simd.splat(33u8)))
+            | (simd.eq(chunk, simd.splat(38u8)) | simd.eq(chunk, simd.splat(42u8)))
         let found = simd.bitmask((brackets | low) | (marks | simd.eq(chunk, simd.splat(60u8))))
         if found != 0 {
             let offset: u64 = int.widen(int.trailing_zeros(found))
@@ -2057,15 +2215,48 @@ fn next_special(s: Bytes, special: Bytes, at: u64) -> u64 {
 }
 
 // Parses the subject `s`, which holds one of the bytes in `special`, into `ip.nodes`.
-fn parse_inlines(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], refs: Map[String,
-    Reference]) -> Result[(), ParseLimit] {
+fn parse_inlines(
+    mut budget: ParseState,
+    mut ip: Ip,
+    s: Bytes,
+    segs: List[Seg],
+    refs: Map[String, Reference],
+) -> Result[(), ParseLimit] {
     let length = size(s)
     list.clear(mut ip.nodes)
-    list.push(mut ip.nodes, Inode(kind: 0, parent: 0, first: 0, last: 0, next: 0, prev: 0, a: 0,
-        b: 0, s: 0, e: 0, ia: 0, ib: 0, ta: 0, tb: 0))
+    list.push(
+        mut ip.nodes,
+        Inode(
+            kind: 0,
+            parent: 0,
+            first: 0,
+            last: 0,
+            next: 0,
+            prev: 0,
+            a: 0,
+            b: 0,
+            s: 0,
+            e: 0,
+            ia: 0,
+            ib: 0,
+            ta: 0,
+            tb: 0,
+        ),
+    )
     list.clear(mut ip.delimiters)
-    list.push(mut ip.delimiters, Delimiter(node: 0, marker: 0, count: 0, original: 0, opens: false,
-        closes: false, prev: 0, next: 0))
+    list.push(
+        mut ip.delimiters,
+        Delimiter(
+            node: 0,
+            marker: 0,
+            count: 0,
+            original: 0,
+            opens: false,
+            closes: false,
+            prev: 0,
+            next: 0,
+        ),
+    )
     list.clear(mut ip.brackets)
     ip.at = 0
     ip.top = 0
@@ -2100,11 +2291,14 @@ fn parse_inlines(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], 
                 if list.find_byte(s, lo, hi, 10) != None {
                     a = EXTRA + list.len(ip.extra)
                     for k in lo .. hi {
-                        list.push(mut ip.extra, if s[k] == 10 {
-                            32u8
-                        } else {
-                            s[k]
-                        })
+                        list.push(
+                            mut ip.extra,
+                            if s[k] == 10 {
+                                32u8
+                            } else {
+                                s[k]
+                            },
+                        )
                     }
                     b = EXTRA + list.len(ip.extra)
                 }
@@ -2156,11 +2350,19 @@ fn parse_inlines(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], 
                     unlink(mut ip, last)
                 }
             }
-            inode(mut budget, mut ip, 0, if hard {
-                11
-            } else {
-                10
-            }, 0, 0, (break_start, break_end))?
+            inode(
+                mut budget,
+                mut ip,
+                0,
+                if hard {
+                    11
+                } else {
+                    10
+                },
+                0,
+                0,
+                (break_start, break_end),
+            )?
             ip.at += 1
             while space(byte(s, ip.at)) {
                 ip.at += 1
@@ -2220,11 +2422,21 @@ fn parse_inlines(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], 
                 return Error(Nesting)
             }
             admit(mut budget, 1)?
-            list.push(mut ip.brackets, Bracket(node: id, index: if image {
-                start + 1
-            } else {
-                start
-            }, image: image, active: true, bracket_after: false, delimiter: ip.top))
+            list.push(
+                mut ip.brackets,
+                Bracket(
+                    node: id,
+                    index: if image {
+                        start + 1
+                    } else {
+                        start
+                    },
+                    image: image,
+                    active: true,
+                    bracket_after: false,
+                    delimiter: ip.top,
+                ),
+            )
             continue
         }
         if c == 93 {
@@ -2240,8 +2452,10 @@ fn parse_inlines(mut budget: ParseState, mut ip: Ip, s: Bytes, segs: List[Seg], 
                 let content = list.slice(s, start + 1, end)
                 let email = email_address(content)
                 if email || uri_scheme(content) {
-                    let (va, vb) = unescape(list.slice(s, 0, end), ip.base, start + 1, mut ip.extra,
-                        false)
+                    let (
+                        va,
+                        vb,
+                    ) = unescape(list.slice(s, 0, end), ip.base, start + 1, mut ip.extra, false)
                     let mut whole = (va, vb)
                     if email {
                         let mark = list.len(ip.extra)
@@ -2417,7 +2631,8 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             }
             let chunk: Simd[u8, 16] = list.lanes(data, scanned)
             marks = simd.bitmask(
-                simd.eq(chunk, simd.splat(10u8)) | simd.eq(chunk, simd.splat(13u8)))
+                simd.eq(chunk, simd.splat(10u8)) | simd.eq(chunk, simd.splat(13u8)),
+            )
             marked = scanned
             scanned += 16
             if begin > marked {
@@ -2502,11 +2717,14 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             3 => BlockQuote,
             4 => ListBlock(blk.flag, wide(blk.number), blk.tight),
             5 => Item,
-            6 => CodeBlock(Slice(start: wide(blk.a), end: wide(blk.b)), if blk.decoded {
-                Slice(start: wide(blk.ia) + content, end: wide(blk.ib) + content)
-            } else {
-                Slice(start: wide(blk.ia), end: wide(blk.ib))
-            }),
+            6 => CodeBlock(
+                Slice(start: wide(blk.a), end: wide(blk.b)),
+                if blk.decoded {
+                    Slice(start: wide(blk.ia) + content, end: wide(blk.ib) + content)
+                } else {
+                    Slice(start: wide(blk.ia), end: wide(blk.ib))
+                },
+            ),
             7 => HtmlBlock(Slice(start: wide(blk.a), end: wide(blk.b))),
             _ => ThematicBreak,
         }
@@ -2517,16 +2735,21 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
                     break
                 }
                 let _ = list.pop(mut headings)
-                nodes[previous].kind = Heading(previous_level,
-                    Span(start: nodes[previous].span.start, end: wide(blk.start)))
+                nodes[previous]
+                    .kind = Heading(
+                    previous_level,
+                    Span(start: nodes[previous].span.start, end: wide(blk.start)),
+                )
             }
             list.push(mut headings, (n, wide(blk.number)))
         }
         if id != 0 {
             attach(mut nodes, mut stack, n)
         }
-        list.push(mut nodes,
-            Node(kind, span: Span(start: wide(blk.start), end: wide(blk.end)), first: 0, next: 0))
+        list.push(
+            mut nodes,
+            Node(kind, span: Span(start: wide(blk.start), end: wide(blk.end)), first: 0, next: 0),
+        )
         list.push(mut stack, Frame(block: id, node: n, tail: 0))
         if blk.kind != 1 && blk.kind != 2 {
             continue
@@ -2551,8 +2774,15 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             }
             admit(mut budget, 1)?
             nodes[n].first = n + 1
-            list.push(mut nodes, Node(kind: Text(Slice(start: lo, end: hi)),
-                span: Span(start: whole_start, end: whole_end), first: 0, next: 0))
+            list.push(
+                mut nodes,
+                Node(
+                    kind: Text(Slice(start: lo, end: hi)),
+                    span: Span(start: whole_start, end: whole_end),
+                    first: 0,
+                    next: 0,
+                ),
+            )
             continue
         }
         parse_inlines(mut budget, mut ip, s, p.segs, p.refs)?
@@ -2570,8 +2800,8 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
                 let prior = nodes[tail].kind
                 if let Text(before) = prior {
                     if before.end == fixed(nd.a, content) && nodes[tail].span.end == nd.s {
-                        nodes[tail].kind = Text(
-                            Slice(start: before.start, end: fixed(nd.b, content)))
+                        nodes[tail]
+                            .kind = Text(Slice(start: before.start, end: fixed(nd.b, content)))
                         nodes[tail].span.end = nd.e
                         merged = true
                     }
@@ -2580,8 +2810,15 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             if !merged {
                 let at = list.len(nodes)
                 attach(mut nodes, mut stack, at)
-                list.push(mut nodes, Node(kind: inline_kind(nd, content),
-                    span: Span(start: nd.s, end: nd.e), first: 0, next: 0))
+                list.push(
+                    mut nodes,
+                    Node(
+                        kind: inline_kind(nd, content),
+                        span: Span(start: nd.s, end: nd.e),
+                        first: 0,
+                        next: 0,
+                    ),
+                )
                 if nd.first != 0 {
                     list.push(mut stack, Frame(block: ABSENT, node: at, tail: 0))
                     cur = nd.first
@@ -2682,8 +2919,8 @@ pub fn parse(source: String, dialect: Dialect, limits: ParseBudget) -> Result[Tr
                 tree.nodes[k].kind = Heading(level, unreplaced_span(nuls, section))
             },
             Wikilink(target, label) => {
-                tree.nodes[k].kind = Wikilink(unreplaced_span(nuls, target),
-                    unreplaced_span(nuls, label))
+                tree.nodes[k]
+                    .kind = Wikilink(unreplaced_span(nuls, target), unreplaced_span(nuls, label))
             },
             _ => {},
         }
@@ -2802,7 +3039,9 @@ fn scan_link_ends(mut budget: ParseState, mut ip: Ip, s: Bytes) -> Result[(), Pa
         let c = s[at]
         if c == b'\\' && punctuation(byte(s, at + 1)) {
             let followed = ip.link_ends[at + 2]
-            ip.link_ends[at] = LinkEnds(
+            ip.link_ends[
+                at
+            ] = LinkEnds(
                 bare: followed.bare,
                 angle: followed.angle,
                 single_quote: followed.single_quote,
@@ -2873,8 +3112,13 @@ fn inline_space(s: Bytes, ends: List[LinkEnds], at: u64) -> u64 {
 }
 
 // An inline link's destination and title text ranges and its end, from after its `(`.
-fn inline_link(s: Bytes, base: u64, ends: List[LinkEnds], mut extra: Bytes, at: u64) -> Option[(u64,
-    u64, u64, u64, u64)] {
+fn inline_link(
+    s: Bytes,
+    base: u64,
+    ends: List[LinkEnds],
+    mut extra: Bytes,
+    at: u64,
+) -> Option[(u64, u64, u64, u64, u64)] {
     let length = size(s)
     let begin = inline_space(s, ends, at)
     let angle = byte(s, begin) == b'<'
@@ -2929,155 +3173,2133 @@ const ENTITY_DATA: String =
 
 const ENTITY_COUNT: u64 = 2125
 
-const ENTITY_INDEX: Inline[u64, 2125] = [0, 9, 15, 25, 35, 44, 51, 60, 70, 79, 88, 96, 105, 115,
-    133, 142, 152, 163, 173, 181, 195, 204, 215, 222, 234, 249, 257, 266, 276, 285, 294, 305, 313,
-    321, 331, 339, 364, 376, 386, 396, 405, 417, 425, 436, 449, 457, 464, 478, 494, 509, 525, 554,
-    580, 600, 610, 621, 635, 646, 666, 675, 689, 725, 735, 745, 753, 764, 771, 784, 792, 800, 808,
-    819, 828, 838, 848, 855, 863, 872, 881, 901, 919, 945, 964, 984, 996, 1014, 1024, 1031, 1042,
-    1055, 1081, 1094, 1114, 1134, 1159, 1177, 1201, 1230, 1255, 1276, 1295, 1313, 1335, 1357, 1371,
-    1388, 1409, 1422, 1446, 1468, 1487, 1509, 1532, 1552, 1575, 1587, 1604, 1618, 1628, 1638, 1645,
-    1652, 1662, 1672, 1681, 1688, 1696, 1705, 1715, 1727, 1736, 1757, 1782, 1791, 1801, 1812, 1822,
-    1837, 1853, 1862, 1871, 1878, 1886, 1897, 1914, 1921, 1930, 1952, 1978, 1988, 1999, 2014, 2023,
-    2031, 2036, 2045, 2055, 2065, 2075, 2084, 2091, 2099, 2108, 2115, 2125, 2142, 2163, 2184, 2203,
-    2219, 2241, 2258, 2268, 2275, 2285, 2294, 2300, 2309, 2317, 2334, 2343, 2362, 2371, 2381, 2398,
-    2412, 2420, 2429, 2437, 2447, 2456, 2463, 2471, 2479, 2489, 2496, 2505, 2520, 2532, 2540, 2553,
-    2570, 2589, 2608, 2617, 2627, 2635, 2644, 2654, 2663, 2671, 2680, 2687, 2696, 2706, 2716, 2726,
-    2735, 2743, 2751, 2760, 2770, 2777, 2786, 2796, 2806, 2814, 2819, 2829, 2839, 2848, 2863, 2872,
-    2882, 2892, 2899, 2920, 2934, 2951, 2975, 2991, 3013, 3035, 3054, 3076, 3090, 3109, 3129, 3141,
-    3158, 3176, 3193, 3213, 3235, 3256, 3276, 3293, 3313, 3328, 3346, 3360, 3379, 3400, 3418, 3434,
-    3447, 3466, 3480, 3489, 3496, 3511, 3521, 3539, 3562, 3581, 3599, 3622, 3641, 3651, 3670, 3690,
-    3699, 3707, 3717, 3724, 3732, 3739, 3755, 3769, 3778, 3792, 3802, 3811, 3817, 3825, 3835, 3845,
-    3855, 3862, 3886, 3909, 3931, 3957, 3982, 4001, 4011, 4020, 4032, 4052, 4061, 4069, 4086, 4100,
-    4125, 4140, 4153, 4173, 4187, 4202, 4222, 4248, 4272, 4291, 4318, 4338, 4360, 4379, 4399, 4424,
-    4449, 4461, 4478, 4497, 4515, 4539, 4556, 4586, 4610, 4626, 4649, 4675, 4697, 4718, 4744, 4770,
-    4792, 4817, 4841, 4868, 4885, 4904, 4920, 4943, 4969, 4992, 5011, 5032, 5045, 5063, 5085, 5103,
-    5122, 5132, 5142, 5148, 5157, 5167, 5176, 5183, 5193, 5202, 5212, 5221, 5230, 5241, 5251, 5276,
-    5295, 5302, 5312, 5322, 5332, 5343, 5351, 5363, 5377, 5393, 5413, 5426, 5433, 5442, 5449, 5455,
-    5468, 5486, 5495, 5502, 5515, 5533, 5556, 5574, 5584, 5596, 5611, 5628, 5638, 5645, 5652, 5661,
-    5670, 5680, 5690, 5697, 5707, 5716, 5725, 5736, 5746, 5756, 5763, 5770, 5789, 5812, 5837, 5845,
-    5852, 5874, 5889, 5907, 5931, 5948, 5971, 5994, 6014, 6037, 6052, 6065, 6083, 6102, 6120, 6141,
-    6164, 6186, 6207, 6225, 6246, 6262, 6281, 6296, 6305, 6322, 6338, 6347, 6355, 6371, 6381, 6389,
-    6399, 6409, 6416, 6426, 6436, 6445, 6452, 6461, 6480, 6499, 6519, 6536, 6545, 6561, 6571, 6580,
-    6591, 6614, 6631, 6653, 6672, 6696, 6712, 6722, 6731, 6739, 6750, 6766, 6779, 6797, 6820, 6838,
-    6851, 6859, 6867, 6880, 6898, 6909, 6918, 6928, 6937, 6945, 6951, 6958, 6968, 6978, 6985, 6994,
-    7008, 7017, 7035, 7049, 7059, 7074, 7093, 7108, 7118, 7132, 7142, 7152, 7162, 7171, 7184, 7193,
-    7203, 7212, 7219, 7229, 7238, 7248, 7257, 7268, 7283, 7300, 7321, 7331, 7345, 7354, 7364, 7376,
-    7391, 7412, 7428, 7446, 7456, 7471, 7483, 7499, 7518, 7538, 7546, 7557, 7566, 7576, 7586, 7594,
-    7604, 7613, 7620, 7630, 7641, 7649, 7660, 7669, 7685, 7700, 7722, 7740, 7758, 7767, 7777, 7787,
-    7798, 7807, 7817, 7826, 7836, 7846, 7855, 7861, 7871, 7881, 7889, 7897, 7905, 7915, 7924, 7931,
-    7940, 7950, 7960, 7968, 7976, 7986, 7996, 8003, 8011, 8030, 8038, 8046, 8055, 8065, 8075, 8085,
-    8092, 8102, 8110, 8119, 8128, 8135, 8144, 8151, 8160, 8170, 8182, 8192, 8201, 8210, 8220, 8226,
-    8234, 8245, 8254, 8267, 8276, 8284, 8293, 8303, 8314, 8327, 8340, 8353, 8366, 8379, 8392, 8405,
-    8418, 8428, 8440, 8453, 8464, 8473, 8485, 8494, 8504, 8511, 8519, 8530, 8538, 8547, 8554, 8565,
-    8578, 8587, 8597, 8603, 8613, 8625, 8635, 8643, 8656, 8666, 8675, 8688, 8703, 8717, 8729, 8743,
-    8754, 8765, 8778, 8787, 8800, 8810, 8817, 8827, 8838, 8850, 8862, 8871, 8882, 8890, 8899, 8911,
-    8920, 8931, 8943, 8954, 8966, 8979, 8993, 9006, 9018, 9038, 9056, 9069, 9080, 9093, 9104, 9121,
-    9137, 9155, 9177, 9199, 9222, 9232, 9242, 9252, 9262, 9272, 9281, 9296, 9305, 9315, 9323, 9334,
-    9345, 9355, 9365, 9375, 9385, 9394, 9404, 9414, 9424, 9434, 9444, 9454, 9464, 9474, 9483, 9493,
-    9503, 9513, 9523, 9533, 9543, 9554, 9564, 9574, 9584, 9594, 9603, 9613, 9623, 9633, 9643, 9656,
-    9668, 9681, 9691, 9701, 9711, 9721, 9730, 9740, 9750, 9760, 9770, 9780, 9790, 9801, 9810, 9820,
-    9830, 9840, 9849, 9859, 9866, 9876, 9889, 9898, 9909, 9918, 9928, 9938, 9949, 9959, 9967, 9978,
-    9991, 10002, 10013, 10024, 10036, 10046, 10055, 10065, 10075, 10085, 10094, 10104, 10116, 10124,
-    10133, 10145, 10153, 10166, 10175, 10183, 10193, 10207, 10214, 10222, 10231, 10239, 10250,
-    10270, 10291, 10303, 10316, 10331, 10347, 10363, 10372, 10385, 10396, 10408, 10418, 10431,
-    10439, 10450, 10462, 10470, 10479, 10488, 10499, 10514, 10528, 10537, 10549, 10560, 10570,
-    10581, 10589, 10600, 10610, 10620, 10630, 10639, 10649, 10658, 10668, 10678, 10690, 10702,
-    10712, 10722, 10733, 10745, 10753, 10766, 10777, 10788, 10799, 10809, 10821, 10832, 10844,
-    10860, 10876, 10889, 10904, 10914, 10933, 10953, 10963, 10973, 10986, 10996, 11007, 11016,
-    11025, 11036, 11047, 11056, 11065, 11075, 11087, 11096, 11106, 11113, 11120, 11132, 11142,
-    11154, 11161, 11170, 11182, 11193, 11202, 11212, 11222, 11231, 11243, 11259, 11269, 11276,
-    11287, 11297, 11304, 11314, 11332, 11343, 11351, 11362, 11373, 11382, 11392, 11399, 11409,
-    11422, 11435, 11447, 11461, 11480, 11494, 11513, 11533, 11554, 11567, 11578, 11589, 11599,
-    11607, 11616, 11626, 11636, 11645, 11655, 11665, 11675, 11687, 11695, 11708, 11718, 11727,
-    11737, 11748, 11758, 11767, 11776, 11787, 11794, 11802, 11809, 11819, 11828, 11835, 11845,
-    11853, 11864, 11871, 11884, 11892, 11900, 11911, 11920, 11930, 11943, 11954, 11963, 11974,
-    11985, 11992, 12001, 12010, 12020, 12029, 12040, 12050, 12058, 12069, 12078, 12089, 12101,
-    12111, 12126, 12142, 12151, 12162, 12172, 12184, 12197, 12207, 12217, 12226, 12236, 12245,
-    12252, 12259, 12267, 12276, 12283, 12293, 12309, 12326, 12344, 12351, 12362, 12373, 12383,
-    12394, 12403, 12413, 12422, 12431, 12441, 12451, 12459, 12469, 12480, 12489, 12499, 12512,
-    12522, 12533, 12543, 12554, 12565, 12576, 12587, 12598, 12608, 12619, 12630, 12641, 12652,
-    12663, 12674, 12684, 12694, 12704, 12711, 12719, 12729, 12738, 12748, 12756, 12766, 12775,
-    12782, 12790, 12797, 12805, 12813, 12822, 12835, 12843, 12853, 12864, 12876, 12889, 12901,
-    12912, 12921, 12928, 12936, 12946, 12954, 12961, 12969, 12977, 12985, 12993, 13002, 13015,
-    13023, 13032, 13042, 13052, 13062, 13070, 13079, 13088, 13098, 13108, 13113, 13122, 13132,
-    13142, 13153, 13165, 13179, 13190, 13201, 13215, 13230, 13242, 13253, 13270, 13282, 13291,
-    13302, 13310, 13321, 13331, 13340, 13352, 13362, 13371, 13380, 13391, 13405, 13416, 13427,
-    13436, 13449, 13462, 13472, 13483, 13501, 13520, 13530, 13541, 13551, 13562, 13572, 13583,
-    13594, 13604, 13611, 13620, 13627, 13635, 13644, 13652, 13661, 13671, 13678, 13689, 13699,
-    13710, 13720, 13729, 13738, 13748, 13761, 13774, 13783, 13792, 13801, 13808, 13819, 13829,
-    13842, 13852, 13860, 13871, 13884, 13897, 13910, 13922, 13930, 13939, 13949, 13957, 13967,
-    13977, 13987, 13996, 14006, 14018, 14028, 14039, 14049, 14056, 14066, 14075, 14083, 14092,
-    14099, 14108, 14117, 14127, 14137, 14147, 14156, 14165, 14175, 14185, 14192, 14201, 14211,
-    14219, 14227, 14237, 14247, 14257, 14266, 14277, 14287, 14294, 14302, 14311, 14321, 14334,
-    14345, 14355, 14364, 14374, 14385, 14393, 14402, 14411, 14421, 14433, 14444, 14455, 14466,
-    14477, 14489, 14500, 14508, 14519, 14528, 14541, 14551, 14561, 14570, 14579, 14589, 14601,
-    14613, 14623, 14633, 14643, 14650, 14657, 14666, 14676, 14687, 14699, 14712, 14721, 14728,
-    14742, 14760, 14780, 14798, 14817, 14836, 14856, 14878, 14902, 14921, 14929, 14937, 14946,
-    14959, 14967, 14977, 14988, 15000, 15013, 15025, 15036, 15051, 15063, 15077, 15092, 15104,
-    15116, 15127, 15138, 15147, 15154, 15162, 15172, 15182, 15193, 15203, 15211, 15218, 15228,
-    15241, 15252, 15262, 15272, 15283, 15298, 15306, 15315, 15328, 15336, 15345, 15355, 15365,
-    15375, 15385, 15395, 15413, 15436, 15451, 15470, 15488, 15507, 15517, 15527, 15538, 15550,
-    15561, 15570, 15578, 15590, 15599, 15606, 15617, 15627, 15640, 15650, 15661, 15669, 15679,
-    15690, 15700, 15708, 15717, 15727, 15737, 15744, 15754, 15765, 15775, 15780, 15789, 15799,
-    15809, 15820, 15831, 15842, 15854, 15865, 15874, 15884, 15894, 15907, 15919, 15936, 15948,
-    15958, 15966, 15975, 15984, 15996, 16004, 16015, 16030, 16045, 16058, 16069, 16080, 16087,
-    16097, 16115, 16124, 16132, 16141, 16149, 16158, 16169, 16179, 16189, 16200, 16211, 16223,
-    16232, 16241, 16252, 16263, 16273, 16280, 16290, 16301, 16307, 16320, 16330, 16340, 16351,
-    16362, 16377, 16397, 16407, 16418, 16429, 16445, 16456, 16467, 16477, 16487, 16499, 16507,
-    16518, 16530, 16539, 16551, 16561, 16573, 16586, 16594, 16606, 16619, 16628, 16638, 16648,
-    16658, 16673, 16682, 16689, 16699, 16706, 16716, 16727, 16737, 16749, 16761, 16772, 16783,
-    16795, 16806, 16818, 16827, 16837, 16845, 16854, 16866, 16882, 16893, 16903, 16911, 16920,
-    16930, 16940, 16950, 16957, 16965, 16974, 16982, 16990, 17000, 17010, 17020, 17029, 17037,
-    17052, 17072, 17081, 17093, 17109, 17120, 17130, 17140, 17148, 17158, 17169, 17178, 17188,
-    17195, 17205, 17218, 17233, 17245, 17257, 17269, 17279, 17291, 17303, 17315, 17324, 17338,
-    17352, 17364, 17376, 17384, 17395, 17406, 17416, 17430, 17440, 17450, 17463, 17476, 17492,
-    17502, 17513, 17521, 17532, 17543, 17553, 17567, 17586, 17595, 17605, 17616, 17626, 17636,
-    17648, 17660, 17669, 17681, 17691, 17706, 17720, 17737, 17747, 17761, 17770, 17782, 17792,
-    17807, 17821, 17838, 17847, 17857, 17866, 17884, 17904, 17923, 17944, 17950, 17956, 17967,
-    17977, 17988, 17999, 18011, 18022, 18034, 18044, 18056, 18067, 18079, 18089, 18104, 18115,
-    18130, 18143, 18153, 18164, 18174, 18186, 18197, 18204, 18214, 18223, 18232, 18241, 18248,
-    18258, 18268, 18277, 18286, 18297, 18306, 18316, 18325, 18333, 18343, 18351, 18361, 18368,
-    18377, 18387, 18397, 18409, 18419, 18427, 18436, 18445, 18456, 18465, 18476, 18486, 18495,
-    18505, 18515, 18522, 18532, 18540, 18550, 18562, 18570, 18578, 18589, 18598, 18610, 18618,
-    18627, 18637, 18646, 18656, 18667, 18680, 18688, 18698, 18706, 18714, 18727, 18738, 18748,
-    18757, 18764, 18773, 18782, 18793, 18802, 18814, 18823, 18830, 18838, 18849, 18859, 18865,
-    18879, 18886, 18897, 18909, 18920, 18927, 18940, 18950, 18962, 18973, 18984, 18994, 19004,
-    19016, 19028, 19034, 19047, 19057, 19066, 19073, 19081, 19090, 19100, 19108, 19117, 19132,
-    19148, 19159, 19175, 19188, 19201, 19213, 19223, 19234, 19243, 19253, 19264, 19273, 19286,
-    19299, 19312, 19321, 19332, 19342, 19353, 19363, 19370, 19381, 19390, 19399, 19409, 19420,
-    19430, 19446, 19458, 19466, 19478, 19485, 19495, 19504, 19515, 19525, 19534, 19545, 19555,
-    19565, 19578, 19587, 19597, 19607, 19618, 19627, 19636, 19647, 19657, 19669, 19679, 19690,
-    19701, 19712, 19723, 19735, 19746, 19756, 19767, 19777, 19791, 19801, 19811, 19820, 19829,
-    19839, 19851, 19863, 19873, 19883, 19893, 19900, 19907, 19916, 19928, 19938, 19949, 19958,
-    19967, 19979, 19992, 20002, 20011, 20018, 20029, 20040, 20049, 20059, 20069, 20080, 20087,
-    20095, 20110, 20129, 20150, 20169, 20189, 20211, 20232, 20252, 20272, 20280, 20297, 20307,
-    20317, 20325, 20336, 20351, 20361, 20371, 20381, 20391, 20401, 20411, 20422, 20434, 20441,
-    20452, 20465, 20475, 20486, 20496, 20504, 20511, 20521, 20532, 20543, 20554, 20563, 20573,
-    20583, 20596, 20608, 20615, 20625, 20635, 20642, 20650, 20659, 20669, 20679, 20687, 20697,
-    20706, 20715, 20725, 20736, 20749, 20759, 20766, 20775, 20785, 20795, 20805, 20816, 20826,
-    20838, 20846, 20853, 20864, 20877, 20887, 20896, 20905, 20916, 20926, 20936, 20944, 20957,
-    20975, 20982, 20991, 21001, 21011, 21019, 21030, 21039, 21049, 21058, 21068, 21077, 21087,
-    21097, 21109, 21121, 21131, 21149, 21160, 21173, 21182, 21192, 21200, 21209, 21222, 21232,
-    21238, 21247, 21258, 21268, 21279, 21293, 21302, 21312, 21326, 21336, 21350, 21360, 21371,
-    21384, 21399, 21409, 21420, 21433, 21448, 21456, 21467, 21478, 21487, 21497, 21507, 21518,
-    21529, 21540, 21549, 21559, 21578, 21593, 21602, 21610, 21619, 21630, 21639, 21651, 21663,
-    21673, 21683, 21695, 21707, 21718, 21731, 21745, 21759, 21774, 21785, 21796, 21807, 21816,
-    21831, 21847, 21858, 21874, 21887, 21900, 21912, 21920, 21929, 21937, 21945, 21953, 21961,
-    21970, 21981, 21993, 22002, 22014, 22026, 22038, 22050, 22062, 22072, 22082, 22094, 22105,
-    22118, 22132, 22146, 22161, 22172, 22183, 22194, 22204, 22215, 22225, 22237, 22248, 22257,
-    22268, 22275, 22284, 22294, 22304, 22311, 22320, 22331, 22340, 22351, 22365, 22374, 22386,
-    22396, 22412, 22425, 22436, 22446, 22457, 22466, 22475, 22484, 22495, 22508, 22519, 22528,
-    22537, 22545, 22556, 22567, 22577, 22589, 22598, 22609, 22619, 22632, 22649, 22666, 22685,
-    22699, 22717, 22737, 22748, 22757, 22770, 22782, 22792, 22804, 22817, 22827, 22835, 22844,
-    22854, 22864, 22885, 22907, 22916, 22925, 22935, 22944, 22953, 22963, 22972, 22979, 22989,
-    22999, 23009, 23020, 23029, 23039, 23049, 23059, 23069, 23080, 23093, 23104, 23114, 23123,
-    23130, 23139, 23149, 23161, 23177, 23195, 23214, 23224, 23232, 23241, 23252, 23267, 23278,
-    23291, 23302, 23311, 23321, 23331, 23341, 23351, 23360, 23370, 23380, 23388, 23400, 23409,
-    23418, 23428, 23438, 23449, 23463, 23475, 23490, 23500, 23509, 23523, 23532, 23542, 23554,
-    23574, 23595, 23615, 23636, 23648, 23668, 23689, 23696, 23706, 23714, 23725, 23735, 23746,
-    23755, 23762, 23771, 23781, 23794, 23807, 23817, 23827, 23837, 23847, 23861, 23875, 23889,
-    23903, 23915, 23924, 23935, 23945, 23956, 23967, 23976, 23986, 23993, 24000, 24011, 24021,
-    24030, 24040, 24049, 24059, 24068, 24078, 24088, 24094, 24104, 24114, 24123, 24132, 24142,
-    24152, 24163, 24174, 24184, 24194, 24204, 24215, 24226, 24236, 24245, 24256, 24266, 24274,
-    24283, 24290, 24297, 24306, 24314, 24324, 24334, 24342, 24350, 24360, 24370, 24377, 24385,
-    24396, 24404, 24413, 24421, 24433, 24443, 24453, 24461]
+const ENTITY_INDEX: Inline[
+    u64,
+    2125,
+] = [
+    0,
+    9,
+    15,
+    25,
+    35,
+    44,
+    51,
+    60,
+    70,
+    79,
+    88,
+    96,
+    105,
+    115,
+    133,
+    142,
+    152,
+    163,
+    173,
+    181,
+    195,
+    204,
+    215,
+    222,
+    234,
+    249,
+    257,
+    266,
+    276,
+    285,
+    294,
+    305,
+    313,
+    321,
+    331,
+    339,
+    364,
+    376,
+    386,
+    396,
+    405,
+    417,
+    425,
+    436,
+    449,
+    457,
+    464,
+    478,
+    494,
+    509,
+    525,
+    554,
+    580,
+    600,
+    610,
+    621,
+    635,
+    646,
+    666,
+    675,
+    689,
+    725,
+    735,
+    745,
+    753,
+    764,
+    771,
+    784,
+    792,
+    800,
+    808,
+    819,
+    828,
+    838,
+    848,
+    855,
+    863,
+    872,
+    881,
+    901,
+    919,
+    945,
+    964,
+    984,
+    996,
+    1014,
+    1024,
+    1031,
+    1042,
+    1055,
+    1081,
+    1094,
+    1114,
+    1134,
+    1159,
+    1177,
+    1201,
+    1230,
+    1255,
+    1276,
+    1295,
+    1313,
+    1335,
+    1357,
+    1371,
+    1388,
+    1409,
+    1422,
+    1446,
+    1468,
+    1487,
+    1509,
+    1532,
+    1552,
+    1575,
+    1587,
+    1604,
+    1618,
+    1628,
+    1638,
+    1645,
+    1652,
+    1662,
+    1672,
+    1681,
+    1688,
+    1696,
+    1705,
+    1715,
+    1727,
+    1736,
+    1757,
+    1782,
+    1791,
+    1801,
+    1812,
+    1822,
+    1837,
+    1853,
+    1862,
+    1871,
+    1878,
+    1886,
+    1897,
+    1914,
+    1921,
+    1930,
+    1952,
+    1978,
+    1988,
+    1999,
+    2014,
+    2023,
+    2031,
+    2036,
+    2045,
+    2055,
+    2065,
+    2075,
+    2084,
+    2091,
+    2099,
+    2108,
+    2115,
+    2125,
+    2142,
+    2163,
+    2184,
+    2203,
+    2219,
+    2241,
+    2258,
+    2268,
+    2275,
+    2285,
+    2294,
+    2300,
+    2309,
+    2317,
+    2334,
+    2343,
+    2362,
+    2371,
+    2381,
+    2398,
+    2412,
+    2420,
+    2429,
+    2437,
+    2447,
+    2456,
+    2463,
+    2471,
+    2479,
+    2489,
+    2496,
+    2505,
+    2520,
+    2532,
+    2540,
+    2553,
+    2570,
+    2589,
+    2608,
+    2617,
+    2627,
+    2635,
+    2644,
+    2654,
+    2663,
+    2671,
+    2680,
+    2687,
+    2696,
+    2706,
+    2716,
+    2726,
+    2735,
+    2743,
+    2751,
+    2760,
+    2770,
+    2777,
+    2786,
+    2796,
+    2806,
+    2814,
+    2819,
+    2829,
+    2839,
+    2848,
+    2863,
+    2872,
+    2882,
+    2892,
+    2899,
+    2920,
+    2934,
+    2951,
+    2975,
+    2991,
+    3013,
+    3035,
+    3054,
+    3076,
+    3090,
+    3109,
+    3129,
+    3141,
+    3158,
+    3176,
+    3193,
+    3213,
+    3235,
+    3256,
+    3276,
+    3293,
+    3313,
+    3328,
+    3346,
+    3360,
+    3379,
+    3400,
+    3418,
+    3434,
+    3447,
+    3466,
+    3480,
+    3489,
+    3496,
+    3511,
+    3521,
+    3539,
+    3562,
+    3581,
+    3599,
+    3622,
+    3641,
+    3651,
+    3670,
+    3690,
+    3699,
+    3707,
+    3717,
+    3724,
+    3732,
+    3739,
+    3755,
+    3769,
+    3778,
+    3792,
+    3802,
+    3811,
+    3817,
+    3825,
+    3835,
+    3845,
+    3855,
+    3862,
+    3886,
+    3909,
+    3931,
+    3957,
+    3982,
+    4001,
+    4011,
+    4020,
+    4032,
+    4052,
+    4061,
+    4069,
+    4086,
+    4100,
+    4125,
+    4140,
+    4153,
+    4173,
+    4187,
+    4202,
+    4222,
+    4248,
+    4272,
+    4291,
+    4318,
+    4338,
+    4360,
+    4379,
+    4399,
+    4424,
+    4449,
+    4461,
+    4478,
+    4497,
+    4515,
+    4539,
+    4556,
+    4586,
+    4610,
+    4626,
+    4649,
+    4675,
+    4697,
+    4718,
+    4744,
+    4770,
+    4792,
+    4817,
+    4841,
+    4868,
+    4885,
+    4904,
+    4920,
+    4943,
+    4969,
+    4992,
+    5011,
+    5032,
+    5045,
+    5063,
+    5085,
+    5103,
+    5122,
+    5132,
+    5142,
+    5148,
+    5157,
+    5167,
+    5176,
+    5183,
+    5193,
+    5202,
+    5212,
+    5221,
+    5230,
+    5241,
+    5251,
+    5276,
+    5295,
+    5302,
+    5312,
+    5322,
+    5332,
+    5343,
+    5351,
+    5363,
+    5377,
+    5393,
+    5413,
+    5426,
+    5433,
+    5442,
+    5449,
+    5455,
+    5468,
+    5486,
+    5495,
+    5502,
+    5515,
+    5533,
+    5556,
+    5574,
+    5584,
+    5596,
+    5611,
+    5628,
+    5638,
+    5645,
+    5652,
+    5661,
+    5670,
+    5680,
+    5690,
+    5697,
+    5707,
+    5716,
+    5725,
+    5736,
+    5746,
+    5756,
+    5763,
+    5770,
+    5789,
+    5812,
+    5837,
+    5845,
+    5852,
+    5874,
+    5889,
+    5907,
+    5931,
+    5948,
+    5971,
+    5994,
+    6014,
+    6037,
+    6052,
+    6065,
+    6083,
+    6102,
+    6120,
+    6141,
+    6164,
+    6186,
+    6207,
+    6225,
+    6246,
+    6262,
+    6281,
+    6296,
+    6305,
+    6322,
+    6338,
+    6347,
+    6355,
+    6371,
+    6381,
+    6389,
+    6399,
+    6409,
+    6416,
+    6426,
+    6436,
+    6445,
+    6452,
+    6461,
+    6480,
+    6499,
+    6519,
+    6536,
+    6545,
+    6561,
+    6571,
+    6580,
+    6591,
+    6614,
+    6631,
+    6653,
+    6672,
+    6696,
+    6712,
+    6722,
+    6731,
+    6739,
+    6750,
+    6766,
+    6779,
+    6797,
+    6820,
+    6838,
+    6851,
+    6859,
+    6867,
+    6880,
+    6898,
+    6909,
+    6918,
+    6928,
+    6937,
+    6945,
+    6951,
+    6958,
+    6968,
+    6978,
+    6985,
+    6994,
+    7008,
+    7017,
+    7035,
+    7049,
+    7059,
+    7074,
+    7093,
+    7108,
+    7118,
+    7132,
+    7142,
+    7152,
+    7162,
+    7171,
+    7184,
+    7193,
+    7203,
+    7212,
+    7219,
+    7229,
+    7238,
+    7248,
+    7257,
+    7268,
+    7283,
+    7300,
+    7321,
+    7331,
+    7345,
+    7354,
+    7364,
+    7376,
+    7391,
+    7412,
+    7428,
+    7446,
+    7456,
+    7471,
+    7483,
+    7499,
+    7518,
+    7538,
+    7546,
+    7557,
+    7566,
+    7576,
+    7586,
+    7594,
+    7604,
+    7613,
+    7620,
+    7630,
+    7641,
+    7649,
+    7660,
+    7669,
+    7685,
+    7700,
+    7722,
+    7740,
+    7758,
+    7767,
+    7777,
+    7787,
+    7798,
+    7807,
+    7817,
+    7826,
+    7836,
+    7846,
+    7855,
+    7861,
+    7871,
+    7881,
+    7889,
+    7897,
+    7905,
+    7915,
+    7924,
+    7931,
+    7940,
+    7950,
+    7960,
+    7968,
+    7976,
+    7986,
+    7996,
+    8003,
+    8011,
+    8030,
+    8038,
+    8046,
+    8055,
+    8065,
+    8075,
+    8085,
+    8092,
+    8102,
+    8110,
+    8119,
+    8128,
+    8135,
+    8144,
+    8151,
+    8160,
+    8170,
+    8182,
+    8192,
+    8201,
+    8210,
+    8220,
+    8226,
+    8234,
+    8245,
+    8254,
+    8267,
+    8276,
+    8284,
+    8293,
+    8303,
+    8314,
+    8327,
+    8340,
+    8353,
+    8366,
+    8379,
+    8392,
+    8405,
+    8418,
+    8428,
+    8440,
+    8453,
+    8464,
+    8473,
+    8485,
+    8494,
+    8504,
+    8511,
+    8519,
+    8530,
+    8538,
+    8547,
+    8554,
+    8565,
+    8578,
+    8587,
+    8597,
+    8603,
+    8613,
+    8625,
+    8635,
+    8643,
+    8656,
+    8666,
+    8675,
+    8688,
+    8703,
+    8717,
+    8729,
+    8743,
+    8754,
+    8765,
+    8778,
+    8787,
+    8800,
+    8810,
+    8817,
+    8827,
+    8838,
+    8850,
+    8862,
+    8871,
+    8882,
+    8890,
+    8899,
+    8911,
+    8920,
+    8931,
+    8943,
+    8954,
+    8966,
+    8979,
+    8993,
+    9006,
+    9018,
+    9038,
+    9056,
+    9069,
+    9080,
+    9093,
+    9104,
+    9121,
+    9137,
+    9155,
+    9177,
+    9199,
+    9222,
+    9232,
+    9242,
+    9252,
+    9262,
+    9272,
+    9281,
+    9296,
+    9305,
+    9315,
+    9323,
+    9334,
+    9345,
+    9355,
+    9365,
+    9375,
+    9385,
+    9394,
+    9404,
+    9414,
+    9424,
+    9434,
+    9444,
+    9454,
+    9464,
+    9474,
+    9483,
+    9493,
+    9503,
+    9513,
+    9523,
+    9533,
+    9543,
+    9554,
+    9564,
+    9574,
+    9584,
+    9594,
+    9603,
+    9613,
+    9623,
+    9633,
+    9643,
+    9656,
+    9668,
+    9681,
+    9691,
+    9701,
+    9711,
+    9721,
+    9730,
+    9740,
+    9750,
+    9760,
+    9770,
+    9780,
+    9790,
+    9801,
+    9810,
+    9820,
+    9830,
+    9840,
+    9849,
+    9859,
+    9866,
+    9876,
+    9889,
+    9898,
+    9909,
+    9918,
+    9928,
+    9938,
+    9949,
+    9959,
+    9967,
+    9978,
+    9991,
+    10002,
+    10013,
+    10024,
+    10036,
+    10046,
+    10055,
+    10065,
+    10075,
+    10085,
+    10094,
+    10104,
+    10116,
+    10124,
+    10133,
+    10145,
+    10153,
+    10166,
+    10175,
+    10183,
+    10193,
+    10207,
+    10214,
+    10222,
+    10231,
+    10239,
+    10250,
+    10270,
+    10291,
+    10303,
+    10316,
+    10331,
+    10347,
+    10363,
+    10372,
+    10385,
+    10396,
+    10408,
+    10418,
+    10431,
+    10439,
+    10450,
+    10462,
+    10470,
+    10479,
+    10488,
+    10499,
+    10514,
+    10528,
+    10537,
+    10549,
+    10560,
+    10570,
+    10581,
+    10589,
+    10600,
+    10610,
+    10620,
+    10630,
+    10639,
+    10649,
+    10658,
+    10668,
+    10678,
+    10690,
+    10702,
+    10712,
+    10722,
+    10733,
+    10745,
+    10753,
+    10766,
+    10777,
+    10788,
+    10799,
+    10809,
+    10821,
+    10832,
+    10844,
+    10860,
+    10876,
+    10889,
+    10904,
+    10914,
+    10933,
+    10953,
+    10963,
+    10973,
+    10986,
+    10996,
+    11007,
+    11016,
+    11025,
+    11036,
+    11047,
+    11056,
+    11065,
+    11075,
+    11087,
+    11096,
+    11106,
+    11113,
+    11120,
+    11132,
+    11142,
+    11154,
+    11161,
+    11170,
+    11182,
+    11193,
+    11202,
+    11212,
+    11222,
+    11231,
+    11243,
+    11259,
+    11269,
+    11276,
+    11287,
+    11297,
+    11304,
+    11314,
+    11332,
+    11343,
+    11351,
+    11362,
+    11373,
+    11382,
+    11392,
+    11399,
+    11409,
+    11422,
+    11435,
+    11447,
+    11461,
+    11480,
+    11494,
+    11513,
+    11533,
+    11554,
+    11567,
+    11578,
+    11589,
+    11599,
+    11607,
+    11616,
+    11626,
+    11636,
+    11645,
+    11655,
+    11665,
+    11675,
+    11687,
+    11695,
+    11708,
+    11718,
+    11727,
+    11737,
+    11748,
+    11758,
+    11767,
+    11776,
+    11787,
+    11794,
+    11802,
+    11809,
+    11819,
+    11828,
+    11835,
+    11845,
+    11853,
+    11864,
+    11871,
+    11884,
+    11892,
+    11900,
+    11911,
+    11920,
+    11930,
+    11943,
+    11954,
+    11963,
+    11974,
+    11985,
+    11992,
+    12001,
+    12010,
+    12020,
+    12029,
+    12040,
+    12050,
+    12058,
+    12069,
+    12078,
+    12089,
+    12101,
+    12111,
+    12126,
+    12142,
+    12151,
+    12162,
+    12172,
+    12184,
+    12197,
+    12207,
+    12217,
+    12226,
+    12236,
+    12245,
+    12252,
+    12259,
+    12267,
+    12276,
+    12283,
+    12293,
+    12309,
+    12326,
+    12344,
+    12351,
+    12362,
+    12373,
+    12383,
+    12394,
+    12403,
+    12413,
+    12422,
+    12431,
+    12441,
+    12451,
+    12459,
+    12469,
+    12480,
+    12489,
+    12499,
+    12512,
+    12522,
+    12533,
+    12543,
+    12554,
+    12565,
+    12576,
+    12587,
+    12598,
+    12608,
+    12619,
+    12630,
+    12641,
+    12652,
+    12663,
+    12674,
+    12684,
+    12694,
+    12704,
+    12711,
+    12719,
+    12729,
+    12738,
+    12748,
+    12756,
+    12766,
+    12775,
+    12782,
+    12790,
+    12797,
+    12805,
+    12813,
+    12822,
+    12835,
+    12843,
+    12853,
+    12864,
+    12876,
+    12889,
+    12901,
+    12912,
+    12921,
+    12928,
+    12936,
+    12946,
+    12954,
+    12961,
+    12969,
+    12977,
+    12985,
+    12993,
+    13002,
+    13015,
+    13023,
+    13032,
+    13042,
+    13052,
+    13062,
+    13070,
+    13079,
+    13088,
+    13098,
+    13108,
+    13113,
+    13122,
+    13132,
+    13142,
+    13153,
+    13165,
+    13179,
+    13190,
+    13201,
+    13215,
+    13230,
+    13242,
+    13253,
+    13270,
+    13282,
+    13291,
+    13302,
+    13310,
+    13321,
+    13331,
+    13340,
+    13352,
+    13362,
+    13371,
+    13380,
+    13391,
+    13405,
+    13416,
+    13427,
+    13436,
+    13449,
+    13462,
+    13472,
+    13483,
+    13501,
+    13520,
+    13530,
+    13541,
+    13551,
+    13562,
+    13572,
+    13583,
+    13594,
+    13604,
+    13611,
+    13620,
+    13627,
+    13635,
+    13644,
+    13652,
+    13661,
+    13671,
+    13678,
+    13689,
+    13699,
+    13710,
+    13720,
+    13729,
+    13738,
+    13748,
+    13761,
+    13774,
+    13783,
+    13792,
+    13801,
+    13808,
+    13819,
+    13829,
+    13842,
+    13852,
+    13860,
+    13871,
+    13884,
+    13897,
+    13910,
+    13922,
+    13930,
+    13939,
+    13949,
+    13957,
+    13967,
+    13977,
+    13987,
+    13996,
+    14006,
+    14018,
+    14028,
+    14039,
+    14049,
+    14056,
+    14066,
+    14075,
+    14083,
+    14092,
+    14099,
+    14108,
+    14117,
+    14127,
+    14137,
+    14147,
+    14156,
+    14165,
+    14175,
+    14185,
+    14192,
+    14201,
+    14211,
+    14219,
+    14227,
+    14237,
+    14247,
+    14257,
+    14266,
+    14277,
+    14287,
+    14294,
+    14302,
+    14311,
+    14321,
+    14334,
+    14345,
+    14355,
+    14364,
+    14374,
+    14385,
+    14393,
+    14402,
+    14411,
+    14421,
+    14433,
+    14444,
+    14455,
+    14466,
+    14477,
+    14489,
+    14500,
+    14508,
+    14519,
+    14528,
+    14541,
+    14551,
+    14561,
+    14570,
+    14579,
+    14589,
+    14601,
+    14613,
+    14623,
+    14633,
+    14643,
+    14650,
+    14657,
+    14666,
+    14676,
+    14687,
+    14699,
+    14712,
+    14721,
+    14728,
+    14742,
+    14760,
+    14780,
+    14798,
+    14817,
+    14836,
+    14856,
+    14878,
+    14902,
+    14921,
+    14929,
+    14937,
+    14946,
+    14959,
+    14967,
+    14977,
+    14988,
+    15000,
+    15013,
+    15025,
+    15036,
+    15051,
+    15063,
+    15077,
+    15092,
+    15104,
+    15116,
+    15127,
+    15138,
+    15147,
+    15154,
+    15162,
+    15172,
+    15182,
+    15193,
+    15203,
+    15211,
+    15218,
+    15228,
+    15241,
+    15252,
+    15262,
+    15272,
+    15283,
+    15298,
+    15306,
+    15315,
+    15328,
+    15336,
+    15345,
+    15355,
+    15365,
+    15375,
+    15385,
+    15395,
+    15413,
+    15436,
+    15451,
+    15470,
+    15488,
+    15507,
+    15517,
+    15527,
+    15538,
+    15550,
+    15561,
+    15570,
+    15578,
+    15590,
+    15599,
+    15606,
+    15617,
+    15627,
+    15640,
+    15650,
+    15661,
+    15669,
+    15679,
+    15690,
+    15700,
+    15708,
+    15717,
+    15727,
+    15737,
+    15744,
+    15754,
+    15765,
+    15775,
+    15780,
+    15789,
+    15799,
+    15809,
+    15820,
+    15831,
+    15842,
+    15854,
+    15865,
+    15874,
+    15884,
+    15894,
+    15907,
+    15919,
+    15936,
+    15948,
+    15958,
+    15966,
+    15975,
+    15984,
+    15996,
+    16004,
+    16015,
+    16030,
+    16045,
+    16058,
+    16069,
+    16080,
+    16087,
+    16097,
+    16115,
+    16124,
+    16132,
+    16141,
+    16149,
+    16158,
+    16169,
+    16179,
+    16189,
+    16200,
+    16211,
+    16223,
+    16232,
+    16241,
+    16252,
+    16263,
+    16273,
+    16280,
+    16290,
+    16301,
+    16307,
+    16320,
+    16330,
+    16340,
+    16351,
+    16362,
+    16377,
+    16397,
+    16407,
+    16418,
+    16429,
+    16445,
+    16456,
+    16467,
+    16477,
+    16487,
+    16499,
+    16507,
+    16518,
+    16530,
+    16539,
+    16551,
+    16561,
+    16573,
+    16586,
+    16594,
+    16606,
+    16619,
+    16628,
+    16638,
+    16648,
+    16658,
+    16673,
+    16682,
+    16689,
+    16699,
+    16706,
+    16716,
+    16727,
+    16737,
+    16749,
+    16761,
+    16772,
+    16783,
+    16795,
+    16806,
+    16818,
+    16827,
+    16837,
+    16845,
+    16854,
+    16866,
+    16882,
+    16893,
+    16903,
+    16911,
+    16920,
+    16930,
+    16940,
+    16950,
+    16957,
+    16965,
+    16974,
+    16982,
+    16990,
+    17000,
+    17010,
+    17020,
+    17029,
+    17037,
+    17052,
+    17072,
+    17081,
+    17093,
+    17109,
+    17120,
+    17130,
+    17140,
+    17148,
+    17158,
+    17169,
+    17178,
+    17188,
+    17195,
+    17205,
+    17218,
+    17233,
+    17245,
+    17257,
+    17269,
+    17279,
+    17291,
+    17303,
+    17315,
+    17324,
+    17338,
+    17352,
+    17364,
+    17376,
+    17384,
+    17395,
+    17406,
+    17416,
+    17430,
+    17440,
+    17450,
+    17463,
+    17476,
+    17492,
+    17502,
+    17513,
+    17521,
+    17532,
+    17543,
+    17553,
+    17567,
+    17586,
+    17595,
+    17605,
+    17616,
+    17626,
+    17636,
+    17648,
+    17660,
+    17669,
+    17681,
+    17691,
+    17706,
+    17720,
+    17737,
+    17747,
+    17761,
+    17770,
+    17782,
+    17792,
+    17807,
+    17821,
+    17838,
+    17847,
+    17857,
+    17866,
+    17884,
+    17904,
+    17923,
+    17944,
+    17950,
+    17956,
+    17967,
+    17977,
+    17988,
+    17999,
+    18011,
+    18022,
+    18034,
+    18044,
+    18056,
+    18067,
+    18079,
+    18089,
+    18104,
+    18115,
+    18130,
+    18143,
+    18153,
+    18164,
+    18174,
+    18186,
+    18197,
+    18204,
+    18214,
+    18223,
+    18232,
+    18241,
+    18248,
+    18258,
+    18268,
+    18277,
+    18286,
+    18297,
+    18306,
+    18316,
+    18325,
+    18333,
+    18343,
+    18351,
+    18361,
+    18368,
+    18377,
+    18387,
+    18397,
+    18409,
+    18419,
+    18427,
+    18436,
+    18445,
+    18456,
+    18465,
+    18476,
+    18486,
+    18495,
+    18505,
+    18515,
+    18522,
+    18532,
+    18540,
+    18550,
+    18562,
+    18570,
+    18578,
+    18589,
+    18598,
+    18610,
+    18618,
+    18627,
+    18637,
+    18646,
+    18656,
+    18667,
+    18680,
+    18688,
+    18698,
+    18706,
+    18714,
+    18727,
+    18738,
+    18748,
+    18757,
+    18764,
+    18773,
+    18782,
+    18793,
+    18802,
+    18814,
+    18823,
+    18830,
+    18838,
+    18849,
+    18859,
+    18865,
+    18879,
+    18886,
+    18897,
+    18909,
+    18920,
+    18927,
+    18940,
+    18950,
+    18962,
+    18973,
+    18984,
+    18994,
+    19004,
+    19016,
+    19028,
+    19034,
+    19047,
+    19057,
+    19066,
+    19073,
+    19081,
+    19090,
+    19100,
+    19108,
+    19117,
+    19132,
+    19148,
+    19159,
+    19175,
+    19188,
+    19201,
+    19213,
+    19223,
+    19234,
+    19243,
+    19253,
+    19264,
+    19273,
+    19286,
+    19299,
+    19312,
+    19321,
+    19332,
+    19342,
+    19353,
+    19363,
+    19370,
+    19381,
+    19390,
+    19399,
+    19409,
+    19420,
+    19430,
+    19446,
+    19458,
+    19466,
+    19478,
+    19485,
+    19495,
+    19504,
+    19515,
+    19525,
+    19534,
+    19545,
+    19555,
+    19565,
+    19578,
+    19587,
+    19597,
+    19607,
+    19618,
+    19627,
+    19636,
+    19647,
+    19657,
+    19669,
+    19679,
+    19690,
+    19701,
+    19712,
+    19723,
+    19735,
+    19746,
+    19756,
+    19767,
+    19777,
+    19791,
+    19801,
+    19811,
+    19820,
+    19829,
+    19839,
+    19851,
+    19863,
+    19873,
+    19883,
+    19893,
+    19900,
+    19907,
+    19916,
+    19928,
+    19938,
+    19949,
+    19958,
+    19967,
+    19979,
+    19992,
+    20002,
+    20011,
+    20018,
+    20029,
+    20040,
+    20049,
+    20059,
+    20069,
+    20080,
+    20087,
+    20095,
+    20110,
+    20129,
+    20150,
+    20169,
+    20189,
+    20211,
+    20232,
+    20252,
+    20272,
+    20280,
+    20297,
+    20307,
+    20317,
+    20325,
+    20336,
+    20351,
+    20361,
+    20371,
+    20381,
+    20391,
+    20401,
+    20411,
+    20422,
+    20434,
+    20441,
+    20452,
+    20465,
+    20475,
+    20486,
+    20496,
+    20504,
+    20511,
+    20521,
+    20532,
+    20543,
+    20554,
+    20563,
+    20573,
+    20583,
+    20596,
+    20608,
+    20615,
+    20625,
+    20635,
+    20642,
+    20650,
+    20659,
+    20669,
+    20679,
+    20687,
+    20697,
+    20706,
+    20715,
+    20725,
+    20736,
+    20749,
+    20759,
+    20766,
+    20775,
+    20785,
+    20795,
+    20805,
+    20816,
+    20826,
+    20838,
+    20846,
+    20853,
+    20864,
+    20877,
+    20887,
+    20896,
+    20905,
+    20916,
+    20926,
+    20936,
+    20944,
+    20957,
+    20975,
+    20982,
+    20991,
+    21001,
+    21011,
+    21019,
+    21030,
+    21039,
+    21049,
+    21058,
+    21068,
+    21077,
+    21087,
+    21097,
+    21109,
+    21121,
+    21131,
+    21149,
+    21160,
+    21173,
+    21182,
+    21192,
+    21200,
+    21209,
+    21222,
+    21232,
+    21238,
+    21247,
+    21258,
+    21268,
+    21279,
+    21293,
+    21302,
+    21312,
+    21326,
+    21336,
+    21350,
+    21360,
+    21371,
+    21384,
+    21399,
+    21409,
+    21420,
+    21433,
+    21448,
+    21456,
+    21467,
+    21478,
+    21487,
+    21497,
+    21507,
+    21518,
+    21529,
+    21540,
+    21549,
+    21559,
+    21578,
+    21593,
+    21602,
+    21610,
+    21619,
+    21630,
+    21639,
+    21651,
+    21663,
+    21673,
+    21683,
+    21695,
+    21707,
+    21718,
+    21731,
+    21745,
+    21759,
+    21774,
+    21785,
+    21796,
+    21807,
+    21816,
+    21831,
+    21847,
+    21858,
+    21874,
+    21887,
+    21900,
+    21912,
+    21920,
+    21929,
+    21937,
+    21945,
+    21953,
+    21961,
+    21970,
+    21981,
+    21993,
+    22002,
+    22014,
+    22026,
+    22038,
+    22050,
+    22062,
+    22072,
+    22082,
+    22094,
+    22105,
+    22118,
+    22132,
+    22146,
+    22161,
+    22172,
+    22183,
+    22194,
+    22204,
+    22215,
+    22225,
+    22237,
+    22248,
+    22257,
+    22268,
+    22275,
+    22284,
+    22294,
+    22304,
+    22311,
+    22320,
+    22331,
+    22340,
+    22351,
+    22365,
+    22374,
+    22386,
+    22396,
+    22412,
+    22425,
+    22436,
+    22446,
+    22457,
+    22466,
+    22475,
+    22484,
+    22495,
+    22508,
+    22519,
+    22528,
+    22537,
+    22545,
+    22556,
+    22567,
+    22577,
+    22589,
+    22598,
+    22609,
+    22619,
+    22632,
+    22649,
+    22666,
+    22685,
+    22699,
+    22717,
+    22737,
+    22748,
+    22757,
+    22770,
+    22782,
+    22792,
+    22804,
+    22817,
+    22827,
+    22835,
+    22844,
+    22854,
+    22864,
+    22885,
+    22907,
+    22916,
+    22925,
+    22935,
+    22944,
+    22953,
+    22963,
+    22972,
+    22979,
+    22989,
+    22999,
+    23009,
+    23020,
+    23029,
+    23039,
+    23049,
+    23059,
+    23069,
+    23080,
+    23093,
+    23104,
+    23114,
+    23123,
+    23130,
+    23139,
+    23149,
+    23161,
+    23177,
+    23195,
+    23214,
+    23224,
+    23232,
+    23241,
+    23252,
+    23267,
+    23278,
+    23291,
+    23302,
+    23311,
+    23321,
+    23331,
+    23341,
+    23351,
+    23360,
+    23370,
+    23380,
+    23388,
+    23400,
+    23409,
+    23418,
+    23428,
+    23438,
+    23449,
+    23463,
+    23475,
+    23490,
+    23500,
+    23509,
+    23523,
+    23532,
+    23542,
+    23554,
+    23574,
+    23595,
+    23615,
+    23636,
+    23648,
+    23668,
+    23689,
+    23696,
+    23706,
+    23714,
+    23725,
+    23735,
+    23746,
+    23755,
+    23762,
+    23771,
+    23781,
+    23794,
+    23807,
+    23817,
+    23827,
+    23837,
+    23847,
+    23861,
+    23875,
+    23889,
+    23903,
+    23915,
+    23924,
+    23935,
+    23945,
+    23956,
+    23967,
+    23976,
+    23986,
+    23993,
+    24000,
+    24011,
+    24021,
+    24030,
+    24040,
+    24049,
+    24059,
+    24068,
+    24078,
+    24088,
+    24094,
+    24104,
+    24114,
+    24123,
+    24132,
+    24142,
+    24152,
+    24163,
+    24174,
+    24184,
+    24194,
+    24204,
+    24215,
+    24226,
+    24236,
+    24245,
+    24256,
+    24266,
+    24274,
+    24283,
+    24290,
+    24297,
+    24306,
+    24314,
+    24324,
+    24334,
+    24342,
+    24350,
+    24360,
+    24370,
+    24377,
+    24385,
+    24396,
+    24404,
+    24413,
+    24421,
+    24433,
+    24443,
+    24453,
+    24461,
+]

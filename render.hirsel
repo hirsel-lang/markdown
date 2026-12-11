@@ -111,8 +111,12 @@ fn scheme_is(raw: Bytes, len: u64, word: Bytes) -> bool {
 
 // `raw[at ..]` starts an authority with a host: `//` and then a byte that ends no part.
 fn names_host(raw: Bytes, at: u64) -> bool {
-    at + 2 < list.len(raw) && raw[at] == b'/' && raw[at + 1] == b'/' && raw[at + 2] != b'/' &&
-        raw[at + 2] != b'?' && raw[at + 2] != b'#'
+    at + 2 < list.len(raw)
+        && raw[at] == b'/'
+        && raw[at + 1] == b'/'
+        && raw[at + 2] != b'/'
+        && raw[at + 2] != b'?'
+        && raw[at + 2] != b'#'
 }
 
 // The `SafeUrl` rule of hirsel.ai/html@1 (`html.url`), on a destination the parser has
@@ -140,12 +144,12 @@ fn safe_destination(raw: Bytes) -> bool {
             return false
         }
         if c == b':' {
-            if scheme_is(raw, k, string.as_bytes("http")) || scheme_is(raw, k,
-                string.as_bytes("https")) {
+            if scheme_is(raw, k, string.as_bytes("http"))
+                || scheme_is(raw, k, string.as_bytes("https")) {
                 return names_host(raw, k + 1)
             }
-            return scheme_is(raw, k, string.as_bytes("mailto")) || scheme_is(raw, k,
-                string.as_bytes("tel"))
+            return scheme_is(raw, k, string.as_bytes("mailto"))
+                || scheme_is(raw, k, string.as_bytes("tel"))
         }
     }
     if n >= 2 && raw[0] == b'/' && raw[1] == b'/' {
@@ -189,8 +193,14 @@ fn push_alt(mut out: Bytes, text: Bytes, kind: Kind, policy: RawHtml) {
 
 // Writes what precedes the node's children. Ok(true): the node is an image, and its
 // children are its `alt`.
-fn open_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool, policy: RawHtml) ->
-    Result[bool, RenderError] {
+fn open_node(
+    mut out: Bytes,
+    base: u64,
+    text: Bytes,
+    kind: Kind,
+    tight: bool,
+    policy: RawHtml,
+) -> Result[bool, RenderError] {
     match kind {
         Document => {},
         // Spec 6.9: text is written escaped.
@@ -269,8 +279,12 @@ fn open_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool, po
             list.append(mut out, string.as_bytes("<pre><code"))
             let b = part(text, info)
             let mut end = 0u64
-            while end < list.len(b) && b[end] != 9 && b[end] != 10 && b[end] != 12 && b[end] !=
-                13 && b[end] != 32 {
+            while end < list.len(b)
+                && b[end] != 9
+                && b[end] != 10
+                && b[end] != 12
+                && b[end] != 13
+                && b[end] != 32 {
                 end += 1
             }
             if end != 0 {
@@ -344,8 +358,13 @@ fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool) {
     }
 }
 
-fn walk(mut out: Bytes, base: u64, nodes: List[Node], text: Bytes, policy: RawHtml) -> Result[(),
-    RenderError] {
+fn walk(
+    mut out: Bytes,
+    base: u64,
+    nodes: List[Node],
+    text: Bytes,
+    policy: RawHtml,
+) -> Result[(), RenderError] {
     let n = list.len(nodes)
     if n == 0 {
         return Error(TreeOrder)
@@ -377,11 +396,15 @@ fn walk(mut out: Bytes, base: u64, nodes: List[Node], text: Bytes, policy: RawHt
         }
         let mut target = node.first
         if target != 0 {
-            list.push(mut open, id * 2 + if tight {
-                1
-            } else {
-                0
-            })
+            list.push(
+                mut open,
+                id * 2
+                    + if tight {
+                        1
+                    } else {
+                        0
+                    },
+            )
             tight = child_tight
         } else {
             if image == 0 {
