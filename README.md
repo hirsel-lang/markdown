@@ -130,7 +130,7 @@ renders the document as HTML.
 
 ## Laws
 
-`hirsel test .` runs seven laws in `laws.hirsel` and `pathological.hirsel`. No expected value comes from the package.
+`hirsel test . --all` runs seven laws in `laws.hirsel` and `pathological.hirsel`. No expected value comes from the package.
 
 1. All 652 CommonMark 0.31.2 spec examples parse to a tree with valid, nested spans and
    render under `Trusted` to the example's HTML from the upstream `spec.json`, byte for
