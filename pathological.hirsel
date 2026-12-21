@@ -1,0 +1,248 @@
+// The cmark pathological inputs, from commonmark/cmark 0.31.1
+// (bb3678d7a73cb02d35c8876ecd097072636200a8) test/pathological_tests.py, BSD-2-Clause, see
+// NOTICES.md. Each row keeps its upstream name and input. Upstream checks the output with a
+// regex under a five second limit. Here the expected HTML is the whole output, derived by hand
+// from that regex and CommonMark 0.31.2, and the parse runs under a work budget linear in the
+// input, so a quadratic path refuses with `WorkItems` instead of passing slowly. The package
+// counts block depth, inline depth and pending `[` openers against a nesting limit of 128, so
+// rows above it must refuse with `Nesting`. The one `to_commonmark` row is skipped: the package renders HTML only.
+type Expect = Html(String) | RefusesNesting | SkipCommonMarkOutput
+
+type Row {
+    name: String,
+    source: String,
+    expect: Expect,
+}
+
+const PATHOLOGICAL_ROWS: u64 = 25
+
+// Work items admitted per source byte. A parse that needs more is not linear in its input.
+const WORK_PER_BYTE: u64 = 64
+
+fn rep(s: String, n: u64) -> String {
+    let mut out = string.new()
+    string.push_repeat(mut out, s, n)
+    out
+}
+
+fn para(body: String) -> String {
+    "<p>\(body)</p>\n"
+}
+
+// cmark's reference map hash, from hash_collisions(): keys whose bucket in a 16-slot map is 0.
+fn badhash(key: String) -> bool {
+    let mask = 0xffffffffu64
+    let mut h = 0u64
+    for c in string.as_bytes(key) {
+        let a = (h << 6) & mask
+        let b = (h << 16) & mask
+        let code: u64 = int.widen(c)
+        h = (code + a + b + (mask + 1 - h)) & mask
+    }
+    h % 16 == 0
+}
+
+fn reference_collisions() -> Row {
+    let mut keys: List[String] = list.new()
+    let mut i = 0u64
+    while list.len(keys) < 25000 {
+        let key = "x\(i)"
+        if badhash(key) {
+            list.push(mut keys, take key)
+        }
+        i += 1
+    }
+    let bad = keys[0]
+    let mut source = string.new()
+    for k in 1u64 .. list.len(keys) {
+        string.push(mut source, "[\(keys[k])]: /url\n\n[\(bad)]\n\n")
+    }
+    Row(name: "reference collisions", source: source, expect: Html(rep(para("[\(bad)]"), 24999)))
+}
+
+fn nested_lists() -> String {
+    let mut out = string.new()
+    for x in 0u64 .. 500 {
+        string.push_repeat(mut out, "  ", x)
+        string.push(mut out, "* a\n")
+    }
+    out
+}
+
+fn backticks() -> String {
+    let mut out = string.new()
+    for x in 1u64 .. 2500 {
+        string.push(mut out, "e")
+        string.push_repeat(mut out, "`", x)
+    }
+    out
+}
+
+fn deep_list_html() -> String {
+    "\(rep("<ul>\n<li>\n", 29999))<ul>\n<li>x</li>\n</ul>\n\(rep("</li>\n</ul>\n", 29999))"
+}
+
+fn pathological_row(k: u64) -> Row {
+    match k {
+        0 => Row(
+            name: "nested strong emph",
+            source: "\(rep("*a **a ", 32500))b\(rep(" a** a*", 32500))",
+            expect: RefusesNesting,
+        ),
+        1 => Row(
+            name: "many emph closers with no openers",
+            source: rep("a_ ", 32500),
+            expect: Html(para("\(rep("a_ ", 32499))a_")),
+        ),
+        2 => Row(
+            name: "many emph openers with no closers",
+            source: rep("_a ", 32500),
+            expect: Html(para("\(rep("_a ", 32499))_a")),
+        ),
+        3 => Row(
+            name: "many link closers with no openers",
+            source: rep("a]", 32500),
+            expect: Html(para(rep("a]", 32500))),
+        ),
+        4 => Row(
+            name: "many link openers with no closers",
+            source: rep("[a", 32500),
+            expect: RefusesNesting,
+        ),
+        5 => Row(
+            name: "mismatched openers and closers",
+            source: rep("*a_ ", 25000),
+            expect: Html(para("\(rep("*a_ ", 24999))*a_")),
+        ),
+        6 => Row(
+            name: "issue #389",
+            source: "\(rep("*a ", 20000))\(rep("_a*_ ", 20000))",
+            expect: RefusesNesting,
+        ),
+        7 => Row(
+            name: "openers and closers multiple of 3",
+            source: "a**b\(rep("c* ", 25000))",
+            expect: Html(para("a**b\(rep("c* ", 24999))c*")),
+        ),
+        8 => Row(
+            name: "link openers and emph closers",
+            source: rep("[ a_", 25000),
+            expect: RefusesNesting,
+        ),
+        9 => Row(
+            name: "pattern [ (]( repeated",
+            source: rep("[ (](", 40000),
+            expect: Html(para(rep("[ (](", 40000))),
+        ),
+        10 => Row(
+            name: "pattern ![[]() repeated",
+            source: rep("![[]()", 160000),
+            expect: RefusesNesting,
+        ),
+        11 => Row(
+            name: "hard link/emph case",
+            source: "**x [a*b**c*](d)",
+            expect: Html(para("**x <a href=\"d\">a<em>b**c</em></a>")),
+        ),
+        12 => Row(
+            name: "nested brackets",
+            source: "\(rep("[", 25000))a\(rep("]", 25000))",
+            expect: RefusesNesting,
+        ),
+        13 => Row(
+            name: "nested block quotes",
+            source: "\(rep("> ", 25000))a",
+            expect: RefusesNesting,
+        ),
+        14 => Row(name: "deeply nested lists", source: nested_lists(), expect: RefusesNesting),
+        15 => Row(
+            name: "U+0000 in input",
+            source: "abc\u{0}de\u{0}",
+            expect: Html(para("abc\u{fffd}de\u{fffd}")),
+        ),
+        16 => Row(name: "backticks", source: backticks(), expect: Html(para(backticks()))),
+        17 => Row(
+            name: "unclosed links A",
+            source: rep("[a](<b", 30000),
+            expect: Html(para(rep("[a](&lt;b", 30000))),
+        ),
+        18 => Row(
+            name: "unclosed links B",
+            source: rep("[a](b", 30000),
+            expect: Html(para(rep("[a](b", 30000))),
+        ),
+        19 => Row(
+            name: "unclosed <!--",
+            source: "</\(rep("<!--", 300000))",
+            expect: Html(para("&lt;/\(rep("&lt;!--", 300000))")),
+        ),
+        20 => Row(
+            name: "empty lines in deeply nested lists",
+            source: "\(rep("- ", 30000))x\(rep("\n", 30000))",
+            expect: RefusesNesting,
+        ),
+        21 => Row(
+            name: "empty lines in deeply nested lists in blockquote",
+            source: "> \(rep("- ", 30000))x\n\(rep(">\n", 30000))",
+            expect: RefusesNesting,
+        ),
+        22 => Row(
+            name: "emph in deep blockquote",
+            source: "\(rep(">", 100000))\(rep("a*", 100000))",
+            expect: RefusesNesting,
+        ),
+        23 => reference_collisions(),
+        _ => Row(
+            name: "nested inlines",
+            source: "\(rep("*", 20000))a\(rep("*", 20000))",
+            expect: SkipCommonMarkOutput,
+        ),
+    }
+}
+
+fn pathological_holds(row: Row) -> Result[(), String] {
+    let budget = markdown.ParseBudget(
+        source_bytes: string.byte_len(row.source),
+        work_items: WORK_PER_BYTE * string.byte_len(row.source),
+        nesting: 128,
+    )
+    match row.expect {
+        SkipCommonMarkOutput => Ok(()),
+        RefusesNesting => match markdown.parse(row.source, CommonMark, budget) {
+            Error(Nesting) => Ok(()),
+            Error(
+                WorkItems,
+            ) => Error("\(row.name): refused with WorkItems before reaching its depth"),
+            Error(SourceBytes) => Error("\(row.name): refused with SourceBytes"),
+            Ok(_) => Error("\(row.name): parsed past the nesting limit"),
+        },
+        Html(html) => {
+            let tree = match markdown.parse(row.source, CommonMark, budget) {
+                Ok(tree) => tree,
+                Error(WorkItems) => return Error("\(row.name): work is not linear in the input"),
+                Error(Nesting) => return Error("\(row.name): refused with Nesting"),
+                Error(SourceBytes) => return Error("\(row.name): refused with SourceBytes"),
+            }
+            let mut out: Bytes = list.new()
+            if let Error(_) = markdown.render(mut out, tree, Trusted) {
+                return Error("\(row.name): render refused")
+            }
+            if out != string.as_bytes(html) {
+                return Error("\(row.name): output differs from the upstream expectation")
+            }
+            Ok(())
+        },
+    }
+}
+
+/// L7. Every cmark 0.31.1 pathological input either renders its whole expected HTML within a
+/// work budget linear in its size, or, when deeper than 128, refuses with `Nesting`.
+@test
+fn l7_cmark_pathological_inputs() -> Result[(), ()] {
+    for k in 0u64 .. PATHOLOGICAL_ROWS {
+        if let Error(why) = pathological_holds(pathological_row(k)) {
+            fail(why)
+        }
+    }
+    Ok(())
+}

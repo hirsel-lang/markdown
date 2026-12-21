@@ -130,7 +130,7 @@ renders the document as HTML.
 
 ## Laws
 
-`hirsel test .` runs six laws in `laws.hirsel`. No expected value comes from the package.
+`hirsel test .` runs seven laws in `laws.hirsel` and `pathological.hirsel`. No expected value comes from the package.
 
 1. All 652 CommonMark 0.31.2 spec examples parse to a tree with valid, nested spans and
    render under `Trusted` to the example's HTML from the upstream `spec.json`, byte for
@@ -142,9 +142,13 @@ renders the document as HTML.
    examples and 4000 seeded random documents, in both dialects. The oracle is an HTML
    tokenizer written from the WHATWG states and the scheme rule of the WHATWG URL parser.
 6. A table of exact output bytes derived by hand, and the refusals.
+7. The 25 cmark 0.31.1 pathological inputs. Thirteen render their whole expected HTML, derived
+   by hand from the upstream regex, within 64 work items per source byte. Eleven are deeper
+   than the nesting limit of 128 (blocks, inlines or pending `[` openers) and refuse with
+   `Nesting`. The `to_commonmark` row is skipped because the package renders HTML only.
 
 ## License
 
 MIT. The parser and the renderer adapt algorithms from commonmark.js and entity data from cmark-gfm
-(BSD-2-Clause); the laws embed the CommonMark spec examples (CC-BY-SA-4.0). See
+(BSD-2-Clause); the laws embed the CommonMark spec examples (CC-BY-SA-4.0) and the cmark pathological inputs (BSD-2-Clause). See
 [NOTICES.md](NOTICES.md).

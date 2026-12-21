@@ -5,6 +5,7 @@
 | commonmark.js | Container matching, inline delimiter and bracket processing, HTML rendering rules | `markdown.hirsel`, `render.hirsel` | commonmark/commonmark.js `898886961b49c1df1175666d03c3ac66c9cc9040` | BSD-2-Clause (CommonMark) |
 | cmark-gfm | Generated HTML entity names and values | `markdown.hirsel` | github/cmark-gfm `27d942c8b0a62d192f616e5bf3578f4b6a89e180` | BSD-2-Clause (CommonMark) |
 | CommonMark specification | All 0.31.2 Markdown and expected HTML examples | `laws.hirsel` | commonmark/commonmark-spec `9103e341a973013013bb1a80e13567007c5cef6f` | CC-BY-SA-4.0 (CommonMark examples) |
+| cmark | The 25 pathological test inputs and their expected output patterns | `pathological.hirsel` | commonmark/cmark 0.31.1 `bb3678d7a73cb02d35c8876ecd097072636200a8` `test/pathological_tests.py` | BSD-2-Clause (CommonMark) |
 
 ## BSD-2-Clause (CommonMark)
 
