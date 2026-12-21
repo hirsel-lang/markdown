@@ -116,10 +116,7 @@ fn commonmark_examples() -> Result[(), ()] {
         let pair = result.unwrap(std.json.decode(row, example_pair))
         count += 1
         if list.len(pair) != 2 || !renders(pair[0], pair[1]) {
-            let mut report = string.from("CommonMark example ")
-            string.push_u64(mut report, count)
-            string.push(mut report, " does not render to its spec HTML")
-            fail(take report)
+            fail("CommonMark example \(count) does not render to its spec HTML")
         }
     }
     if count != 652 {
@@ -1142,11 +1139,7 @@ fn omit_output_is_safe() -> Result[(), ()] {
     }
     for k in 0u64 .. CORPUS {
         if let Error(why) = safety_law(corpus(k)) {
-            let mut report = string.from("corpus ")
-            string.push_u64(mut report, k)
-            string.push(mut report, ": ")
-            string.push(mut report, why)
-            fail(take report)
+            fail("corpus \(k): \(why)")
         }
     }
     // The spec examples hold raw HTML in every block and inline position.
