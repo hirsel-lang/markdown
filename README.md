@@ -171,6 +171,10 @@ renders the document as HTML.
 8. The regression examples of cmark 0.31.1 and commonmark.js render to their upstream HTML,
    except commonmark.js 35: it drops raw HTML from an image's `alt`, while cmark and this
    package keep it as text.
+   Seven more cases follow CommonMark 0.31.2 where cmark 0.31.1 departs from it: a tab
+   before a line ending stays, a lazy line loses its indentation everywhere, `---` after a
+   definition is a rule, an escaped `&` in an info string is literal, a declaration may
+   follow an unclosed comment, and `--->`, `??>` and `]]]>` close what they end.
 9. All 2125 character references of the HTML standard decode to their scalars.
 10. A leading byte order mark is skipped and spans still count it.
 
