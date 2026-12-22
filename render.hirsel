@@ -174,7 +174,7 @@ fn push_title(mut out: Bytes, title: Bytes) {
 }
 
 // Spec 6.4: an image's `alt` is the plain string content of its description. Text and code
-// are written escaped and a line break as a line feed. Raw HTML is escaped text under
+// are written escaped and a line break as a space, as cmark does. Raw HTML is escaped text under
 // `Trusted` (cmark's rule) and nothing under `Omit`.
 fn push_alt(mut out: Bytes, text: Bytes, kind: Kind, policy: RawHtml) {
     match kind {
@@ -185,8 +185,8 @@ fn push_alt(mut out: Bytes, text: Bytes, kind: Kind, policy: RawHtml) {
                 push_escaped(mut out, part(text, s))
             }
         },
-        SoftBreak => list.push(mut out, b'\n'),
-        HardBreak => list.push(mut out, b'\n'),
+        SoftBreak => list.push(mut out, b' '),
+        HardBreak => list.push(mut out, b' '),
         _ => {},
     }
 }

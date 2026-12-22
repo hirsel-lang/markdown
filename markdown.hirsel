@@ -1696,7 +1696,6 @@ type Bracket {
     node: u64,
     index: u64,
     image: bool,
-    active: bool,
     bracket_after: bool,
     delimiter: u64,
 }
@@ -1733,6 +1732,8 @@ type Ip {
     extra: Bytes,
     delimiters: List[Delimiter],
     brackets: List[Bracket],
+    // Link openers below this index in `brackets` come before a link, so they cannot hold it.
+    spent: u64,
     ticks: List[u64],
     next_run: List[u64],
     runs: List[u64],
@@ -2132,7 +2133,12 @@ fn close_bracket(
         let _ = text_node(mut budget, mut ip, s, segs, after - 1, after)?
         return Ok(())
     }
-    if !bracket.active {
+    let index = list.len(ip.brackets)
+    let spent = index < ip.spent
+    if spent {
+        ip.spent = index
+    }
+    if spent && !bracket.image {
         let _ = text_node(mut budget, mut ip, s, segs, after - 1, after)?
         return Ok(())
     }
@@ -2200,13 +2206,7 @@ fn close_bracket(
     ip.last = id
     list.push(mut ip.targets, Target(ia: da, ib: db, ta, tb))
     if !bracket.image {
-        let mut i: u64 = 0
-        while i < list.len(ip.brackets) {
-            if !ip.brackets[i].image {
-                ip.brackets[i].active = false
-            }
-            i += 1
-        }
+        ip.spent = index
     }
     Ok(())
 }
@@ -2293,6 +2293,7 @@ fn parse_inlines(
         ),
     )
     list.clear(mut ip.brackets)
+    ip.spent = 0
     ip.at = 0
     ip.top = 0
     admit(mut budget, 1)?
@@ -2452,10 +2453,6 @@ fn parse_inlines(
             if len != 0 {
                 ip.brackets[len - 1].bracket_after = true
             }
-            // Root plus the pending bracket stack.
-            if len >= budget.nesting - 1 {
-                return Error(Nesting)
-            }
             admit(mut budget, 1)?
             list.push(
                 mut ip.brackets,
@@ -2467,7 +2464,6 @@ fn parse_inlines(
                         start
                     },
                     image: image,
-                    active: true,
                     bracket_after: false,
                     delimiter: ip.top,
                 ),
@@ -2728,6 +2724,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         extra: replace(mut p.extra, list.new()),
         delimiters: list.new(),
         brackets: list.new(),
+        spent: 0,
         ticks: list.new(),
         next_run: list.new(),
         runs: list.new(),

@@ -4,8 +4,8 @@
 // regex under a five second limit. Here the expected HTML is the whole output, derived by hand
 // from that regex and CommonMark 0.31.2, and the parse runs under a work budget linear in the
 // input, so a quadratic path refuses with `WorkItems` instead of passing slowly. The package
-// counts block depth, inline depth and pending `[` openers against a nesting limit of 128, so
-// rows above it must refuse with `Nesting`. The rows from "emph pairs #172" on are the shapes cmark
+// counts block depth and inline depth against a nesting limit of 128, so rows above it must refuse
+// with `Nesting`. The rows from "emph pairs #172" on are the shapes cmark
 // lacks from commonmark.js test/test.js and markdown-it test/markdown-it/pathological.test.mjs.
 // markdown-it only bounds the time of its rows; their HTML here is derived by hand. "links between
 // emphasis" is this package's own. The one `to_commonmark` row is skipped: the package renders HTML only.
@@ -110,7 +110,7 @@ fn pathological_row(k: u64) -> Row {
         4 => Row(
             name: "many link openers with no closers",
             source: rep("[a", 32500),
-            expect: RefusesNesting,
+            expect: Html(para(rep("[a", 32500))),
         ),
         5 => Row(
             name: "mismatched openers and closers",
@@ -130,7 +130,7 @@ fn pathological_row(k: u64) -> Row {
         8 => Row(
             name: "link openers and emph closers",
             source: rep("[ a_", 25000),
-            expect: RefusesNesting,
+            expect: Html(para(rep("[ a_", 25000))),
         ),
         9 => Row(
             name: "pattern [ (]( repeated",
@@ -140,7 +140,7 @@ fn pathological_row(k: u64) -> Row {
         10 => Row(
             name: "pattern ![[]() repeated",
             source: rep("![[]()", 160000),
-            expect: RefusesNesting,
+            expect: Html(para(rep("![<a href=\"\"></a>", 160000))),
         ),
         11 => Row(
             name: "hard link/emph case",
@@ -150,7 +150,7 @@ fn pathological_row(k: u64) -> Row {
         12 => Row(
             name: "nested brackets",
             source: "\(rep("[", 25000))a\(rep("]", 25000))",
-            expect: RefusesNesting,
+            expect: Html(para("\(rep("[", 25000))a\(rep("]", 25000))")),
         ),
         13 => Row(
             name: "nested block quotes",

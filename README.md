@@ -81,10 +81,10 @@ A byte order mark at the start of the source is skipped.
 ## Limits
 
 The caller sets `ParseBudget.source_bytes`, `work_items` and `nesting`. Nesting counts
-the document at depth one. The parser caps it at 128. The result is `Error(SourceBytes)`,
-`Error(WorkItems)` or `Error(Nesting)` if parsing exceeds a budget. A source of 1 GiB or
-more is `Error(SourceBytes)` under any budget, because the parser stores offsets in 32
-bits. Allocations also follow the caller's memory limit.
+the document at depth one, and an unclosed `[` does not count. The parser caps it at 128.
+The result is `Error(SourceBytes)`, `Error(WorkItems)` or `Error(Nesting)` if parsing
+exceeds a budget. A source of 1 GiB or more is `Error(SourceBytes)` under any budget,
+because the parser stores offsets in 32 bits. Allocations also follow the caller's memory limit.
 
 ## Rendering
 
@@ -163,15 +163,15 @@ renders the document as HTML.
    tokenizer written from the WHATWG states and the scheme rule of the WHATWG URL parser.
 6. A table of exact output bytes derived by hand, and the refusals.
 7. The 25 cmark 0.31.1 pathological inputs, and ten more shapes from commonmark.js and
-   markdown-it. Of the cmark inputs, thirteen render their whole expected HTML, derived
-   by hand from the upstream regex, within 64 work items per source byte. Eleven are deeper
-   than the nesting limit of 128 (blocks, inlines or pending `[` openers) and refuse with
-   `Nesting`. The `to_commonmark` row is skipped because the package renders HTML only.
+   markdown-it. Of the cmark inputs, seventeen render their whole expected HTML, derived
+   by hand from the upstream regex, within 64 work items per source byte. Seven are deeper
+   than the nesting limit of 128 (blocks or inlines) and refuse with `Nesting`. The `to_commonmark` row is skipped because the package renders HTML only.
    The ten others, and one of this package's own with links between emphasis, render their
    whole hand-derived HTML within the same work limit.
 8. The regression examples of cmark 0.31.1 and commonmark.js render to their upstream HTML,
    except commonmark.js 35: it drops raw HTML from an image's `alt`, while cmark and this
-   package keep it as text.
+   package keep it as text. A line break in an `alt` is a space, as in cmark; CommonMark
+   does not say.
    Seven more cases follow CommonMark 0.31.2 where cmark 0.31.1 departs from it: a tab
    before a line ending stays, a lazy line loses its indentation everywhere, `---` after a
    definition is a rule, an escaped `&` in an info string is literal, a declaration may
