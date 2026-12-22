@@ -1,0 +1,408 @@
+{
+  "schema": "hirsel.perf.workload/1",
+  "id": "markdown",
+  "title": "Parsing and rendering CommonMark against cmark 0.31.1",
+  "requires": [
+    {
+      "name": "GCC",
+      "argv": [
+        "gcc",
+        "--version"
+      ],
+      "expect": "gcc"
+    },
+    {
+      "name": "Git",
+      "argv": [
+        "git",
+        "--version"
+      ],
+      "expect": "git version"
+    },
+    {
+      "name": "taskset",
+      "argv": [
+        "taskset",
+        "--version"
+      ],
+      "expect": "taskset"
+    }
+  ],
+  "setup": [
+    [
+      "mkdir",
+      "{setup}/source"
+    ],
+    [
+      "cp",
+      "-r",
+      "{workload}/hirsel",
+      "{workload}/c",
+      "{setup}/source/"
+    ],
+    [
+      "bash",
+      "-c",
+      "cd \"$1\" && exec \"$2\" fetch . --locked",
+      "fetch",
+      "{setup}/source/hirsel",
+      "{toolchain}/hirsel"
+    ],
+    [
+      "bash",
+      "-c",
+      "cd \"$1\" && exec \"$2\" build . --frozen --release --dir in --grant Stdout --grant Clock --grant Args -o \"$3\"",
+      "build",
+      "{setup}/source/hirsel",
+      "{toolchain}/hirsel",
+      "{setup}/bench-hirsel"
+    ],
+    [
+      "git",
+      "init",
+      "-q",
+      "{setup}/cmark"
+    ],
+    [
+      "git",
+      "-C",
+      "{setup}/cmark",
+      "fetch",
+      "-q",
+      "--depth",
+      "1",
+      "https://github.com/commonmark/cmark",
+      "bb3678d7a73cb02d35c8876ecd097072636200a8"
+    ],
+    [
+      "git",
+      "-C",
+      "{setup}/cmark",
+      "checkout",
+      "-q",
+      "FETCH_HEAD"
+    ],
+    [
+      "bash",
+      "-c",
+      "printf \"#define CMARK_VERSION 0x1f01\\n#define CMARK_VERSION_STRING \\\"0.31.1\\\"\\n\" >\"$1/cmark_version.h\" && echo \"#define CMARK_EXPORT\" >\"$1/cmark_export.h\"",
+      "version",
+      "{setup}/cmark/src"
+    ],
+    [
+      "bash",
+      "-c",
+      "cd \"$1/src\" && exec gcc -O3 -march=x86-64-v3 -DNDEBUG -w -I. \"$2/bench.c\" $(ls *.c | grep -vx main.c) -o \"$3\"",
+      "build",
+      "{setup}/cmark",
+      "{setup}/source/c",
+      "{setup}/bench-cmark"
+    ],
+    [
+      "mkdir",
+      "{setup}/in"
+    ],
+    [
+      "bash",
+      "-c",
+      "for i in 1 2 3 4; do cat \"$1/test/spec.txt\"; done >\"$2/spec.md\"",
+      "spec",
+      "{setup}/cmark",
+      "{setup}/in"
+    ],
+    [
+      "bash",
+      "-c",
+      "cd \"$1\" && for i in {1..4000}; do echo \"Plain words of an ordinary paragraph, line $i, with *some* emphasis and [a link](/to/$i).\"; done >prose.md && for i in {1..200000}; do echo a; done >short_lines.md && { echo \"> a\"; cat short_lines.md; } >lazy.md && sed \"s/$/\\r/\" short_lines.md >crlf.md",
+      "lines",
+      "{setup}/in"
+    ]
+  ],
+  "rows": [
+    {
+      "id": "markdown-spec",
+      "samples": 7,
+      "warmup": 1,
+      "timeout_s": 120,
+      "engines": [
+        {
+          "engine": "hirsel",
+          "argv": [
+            "bash",
+            "-c",
+            "cd \"$1\" && exec taskset -c 2 ./bench-hirsel \"$2\" \"$3\"",
+            "run",
+            "{setup}",
+            "spec",
+            "10"
+          ]
+        },
+        {
+          "engine": "cmark",
+          "argv": [
+            "taskset",
+            "-c",
+            "2",
+            "{setup}/bench-cmark",
+            "spec",
+            "{setup}/in/spec.md",
+            "10"
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "name": "case_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/ns"
+        },
+        {
+          "name": "peak_rss",
+          "unit": "bytes",
+          "better": "lower",
+          "from": "peak_rss"
+        }
+      ],
+      "checks": {
+        "expect": {
+          "/case": "spec",
+          "/rounds": 10
+        },
+        "same": [
+          "/got",
+          "/check"
+        ]
+      }
+    },
+    {
+      "id": "markdown-prose",
+      "samples": 7,
+      "warmup": 1,
+      "timeout_s": 120,
+      "engines": [
+        {
+          "engine": "hirsel",
+          "argv": [
+            "bash",
+            "-c",
+            "cd \"$1\" && exec taskset -c 2 ./bench-hirsel \"$2\" \"$3\"",
+            "run",
+            "{setup}",
+            "prose",
+            "20"
+          ]
+        },
+        {
+          "engine": "cmark",
+          "argv": [
+            "taskset",
+            "-c",
+            "2",
+            "{setup}/bench-cmark",
+            "prose",
+            "{setup}/in/prose.md",
+            "20"
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "name": "case_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/ns"
+        },
+        {
+          "name": "peak_rss",
+          "unit": "bytes",
+          "better": "lower",
+          "from": "peak_rss"
+        }
+      ],
+      "checks": {
+        "expect": {
+          "/case": "prose",
+          "/rounds": 20
+        },
+        "same": [
+          "/got",
+          "/check"
+        ]
+      }
+    },
+    {
+      "id": "markdown-short_lines",
+      "samples": 7,
+      "warmup": 1,
+      "timeout_s": 120,
+      "engines": [
+        {
+          "engine": "hirsel",
+          "argv": [
+            "bash",
+            "-c",
+            "cd \"$1\" && exec taskset -c 2 ./bench-hirsel \"$2\" \"$3\"",
+            "run",
+            "{setup}",
+            "short_lines",
+            "5"
+          ]
+        },
+        {
+          "engine": "cmark",
+          "argv": [
+            "taskset",
+            "-c",
+            "2",
+            "{setup}/bench-cmark",
+            "short_lines",
+            "{setup}/in/short_lines.md",
+            "5"
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "name": "case_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/ns"
+        },
+        {
+          "name": "peak_rss",
+          "unit": "bytes",
+          "better": "lower",
+          "from": "peak_rss"
+        }
+      ],
+      "checks": {
+        "expect": {
+          "/case": "short_lines",
+          "/rounds": 5
+        },
+        "same": [
+          "/got",
+          "/check"
+        ]
+      }
+    },
+    {
+      "id": "markdown-lazy",
+      "samples": 7,
+      "warmup": 1,
+      "timeout_s": 120,
+      "engines": [
+        {
+          "engine": "hirsel",
+          "argv": [
+            "bash",
+            "-c",
+            "cd \"$1\" && exec taskset -c 2 ./bench-hirsel \"$2\" \"$3\"",
+            "run",
+            "{setup}",
+            "lazy",
+            "5"
+          ]
+        },
+        {
+          "engine": "cmark",
+          "argv": [
+            "taskset",
+            "-c",
+            "2",
+            "{setup}/bench-cmark",
+            "lazy",
+            "{setup}/in/lazy.md",
+            "5"
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "name": "case_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/ns"
+        },
+        {
+          "name": "peak_rss",
+          "unit": "bytes",
+          "better": "lower",
+          "from": "peak_rss"
+        }
+      ],
+      "checks": {
+        "expect": {
+          "/case": "lazy",
+          "/rounds": 5
+        },
+        "same": [
+          "/got",
+          "/check"
+        ]
+      }
+    },
+    {
+      "id": "markdown-crlf",
+      "samples": 7,
+      "warmup": 1,
+      "timeout_s": 120,
+      "engines": [
+        {
+          "engine": "hirsel",
+          "argv": [
+            "bash",
+            "-c",
+            "cd \"$1\" && exec taskset -c 2 ./bench-hirsel \"$2\" \"$3\"",
+            "run",
+            "{setup}",
+            "crlf",
+            "5"
+          ]
+        },
+        {
+          "engine": "cmark",
+          "argv": [
+            "taskset",
+            "-c",
+            "2",
+            "{setup}/bench-cmark",
+            "crlf",
+            "{setup}/in/crlf.md",
+            "5"
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "name": "case_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/ns"
+        },
+        {
+          "name": "peak_rss",
+          "unit": "bytes",
+          "better": "lower",
+          "from": "peak_rss"
+        }
+      ],
+      "checks": {
+        "expect": {
+          "/case": "crlf",
+          "/rounds": 5
+        },
+        "same": [
+          "/got",
+          "/check"
+        ]
+      }
+    }
+  ]
+}

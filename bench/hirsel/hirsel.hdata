@@ -1,0 +1,25 @@
+pkg_v1.Package(
+    name: "local/bench",
+    version: "1.0.0",
+    min_hirsel: "0.5.0",
+    charge: ChargeV1,
+    build: Some(Build(root_limit: Some(1073741824))),
+    sources: [("main.hirsel", "main")],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        (
+            "markdown",
+            Published(
+                package: "hirsel.ai/markdown",
+                major: 1,
+                root: "sha256:7edb2e18663e958f32f4d21fc2d5a4e88395deac9fbb7405db4ee12dbf1d7286",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/markdown",
+                    rev: "80de28ba2a9f114793d6c06b4ec19d268d57db58",
+                ),
+                authority: [],
+            ),
+        ),
+    ],
+    program: Some(Program(module: Some("main"))),
+)

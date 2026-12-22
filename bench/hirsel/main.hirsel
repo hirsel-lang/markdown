@@ -1,0 +1,32 @@
+//! The Hirsel side of each case. usage: bench CASE ROUNDS, with CASE.md in the granted directory.
+
+fn report(out: Stdout, name: String, rounds: u64, ns: u64, html: Bytes) -> () waits {
+    let mut check = 0u64
+    for b in html {
+        check = int.wrapping_add(int.wrapping_mul(check, 31), int.widen(b))
+    }
+    let got = list.len(html)
+    result
+        .unwrap(stdout.write(
+        out, "{\"case\":\"\(name)\",\"rounds\":\(rounds),\"ns\":\(ns),\"got\":\"\(got)\",\"check\":\"\(check)\"}\n",
+    ))
+}
+
+pub fn main(d: Dir, argv: Args, out: Stdout, clock: Clock) -> Result[(), String] waits {
+    let name = string.from(option.unwrap(args.get(argv, 0)))
+    let rounds: u64 = result.unwrap(int.parse_uint(option.unwrap(args.get(argv, 1)), 10))
+    let mut raw: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut raw, "\(name).md"))
+    let source = result.unwrap(string.from_utf8(take raw))
+    let n = string.byte_len(source)
+    let budget = markdown.ParseBudget(source_bytes: n, work_items: 4096 + 64 * n, nesting: 128)
+    let mut html: Bytes = list.new()
+    let start = host.mono_ns(clock)
+    for _ in 0u64 .. rounds {
+        html = list.new()
+        let tree = result.unwrap(markdown.parse(source, CommonMark, budget))
+        result.unwrap(markdown.render(mut html, tree, Trusted))
+    }
+    report(out, name, rounds, host.mono_ns(clock) - start, html)
+    Ok(())
+}
