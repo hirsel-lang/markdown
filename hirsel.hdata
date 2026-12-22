@@ -12,7 +12,11 @@ pkg_v1.Workspace(
         sources: [("markdown.hirsel", "markdown"), ("render.hirsel", "markdown")],
         dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
         tests: Some(Tests(
-            sources: [("laws.hirsel", "laws"), ("pathological.hirsel", "laws")],
+            sources: [
+                ("laws.hirsel", "laws"),
+                ("pathological.hirsel", "laws"),
+                ("upstream.hirsel", "laws"),
+            ],
             root_limit: Some(268435456),
             grants: [],
             runs: [],

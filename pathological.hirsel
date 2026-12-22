@@ -5,7 +5,9 @@
 // from that regex and CommonMark 0.31.2, and the parse runs under a work budget linear in the
 // input, so a quadratic path refuses with `WorkItems` instead of passing slowly. The package
 // counts block depth, inline depth and pending `[` openers against a nesting limit of 128, so
-// rows above it must refuse with `Nesting`. The one `to_commonmark` row is skipped: the package renders HTML only.
+// rows above it must refuse with `Nesting`. The rows from "emph pairs #172" on are the shapes cmark
+// lacks from commonmark.js test/test.js and markdown-it test/markdown-it/pathological.test.mjs.
+// markdown-it only bounds the time of its rows; their HTML here is derived by hand. The one `to_commonmark` row is skipped: the package renders HTML only.
 type Expect = Html(String) | RefusesNesting | SkipCommonMarkOutput
 
 type Row {
@@ -14,7 +16,7 @@ type Row {
     expect: Expect,
 }
 
-const PATHOLOGICAL_ROWS: u64 = 25
+const PATHOLOGICAL_ROWS: u64 = 35
 
 // Work items admitted per source byte. A parse that needs more is not linear in its input.
 const WORK_PER_BYTE: u64 = 64
@@ -192,6 +194,59 @@ fn pathological_row(k: u64) -> Row {
             expect: RefusesNesting,
         ),
         23 => reference_collisions(),
+        24 => Row(
+            name: "emph pairs #172",
+            source: rep("*_* _ ", 10000),
+            expect: Html(para("\(rep("<em>_</em> _ ", 9999))<em>_</em> _")),
+        ),
+        25 => Row(
+            name: "backtick ``\\``\\`` pattern",
+            source: rep("``\\", 50000),
+            // One code span closes. Each backslash after it escapes the first backtick of a pair.
+            expect: Html(para("<code>\\</code>\(rep("``", 49998))\\")),
+        ),
+        26 => Row(
+            name: "autolinks <<<<...<<> pattern",
+            source: "\(rep("<", 400000))>",
+            expect: Html(para("\(rep("&lt;", 400000))&gt;")),
+        ),
+        27 => Row(
+            name: "hardbreak whitespaces pattern",
+            source: "x\(rep(" ", 150000))x  \nx",
+            expect: Html(para("x\(rep(" ", 150000))x<br />\nx")),
+        ),
+        28 => Row(
+            name: "unclosed <?",
+            source: "a\(rep("<?x", 130000))",
+            expect: Html(para("a\(rep("&lt;?x", 130000))")),
+        ),
+        29 => Row(
+            name: "unclosed <!A",
+            source: "a\(rep("<!A", 100000))",
+            expect: Html(para("a\(rep("&lt;!A", 100000))")),
+        ),
+        30 => Row(
+            name: "unclosed <![CDATA[",
+            source: "a\(rep("<![CDATA[]]", 12000))",
+            expect: Html(para("a\(rep("&lt;![CDATA[]]", 12000))")),
+        ),
+        31 => Row(
+            name: "unclosed attribute value",
+            source: rep("<a b='", 60000),
+            expect: Html(para(rep("&lt;a b='", 60000))),
+        ),
+        32 => Row(
+            name: "unclosed definition title",
+            source: "[a]: /u \"\(rep("b\n", 60000))",
+            expect: Html("<p>[a]: /u &quot;\(rep("b\n", 59999))b</p>\n"),
+        ),
+        33 => Row(
+            name: "blank lines in 60 nested lists",
+            source: "\(rep("- ", 60))x\n\(rep("\n \n", 30000))\(rep("  ", 60))y\n",
+            expect: Html(
+                "\(rep("<ul>\n<li>\n", 60))<p>x</p>\n<p>y</p>\n\(rep("</li>\n</ul>\n", 60))",
+            ),
+        ),
         _ => Row(
             name: "nested inlines",
             source: "\(rep("*", 20000))a\(rep("*", 20000))",

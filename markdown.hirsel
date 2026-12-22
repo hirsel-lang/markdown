@@ -168,6 +168,8 @@ type Parser {
     nonspace_column: u64,
     indent: u64,
     blank: bool,
+    // The last line held only white space.
+    blank_line: bool,
     partial: bool,
     matched: u64,
     oldtip: u64,
@@ -517,20 +519,14 @@ fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Resul
                     let (ia, ib) = unescape(list.slice(p.text, 0, hi), 0, lo, mut p.extra, true)
                     let decoded = ia >= EXTRA
                     p.blocks[id].decoded = decoded
-                    p.blocks[id].ia = thin(
-                        if decoded {
-                            ia - EXTRA
-                        } else {
-                            ia
-                        },
-                    )
-                    p.blocks[id].ib = thin(
-                        if decoded {
-                            ib - EXTRA
-                        } else {
-                            ib
-                        },
-                    )
+                    // References can decode to more surrounding white space.
+                    let (info_start, info_end) = if decoded {
+                        trim_range(p.extra, ia - EXTRA, ib - EXTRA)
+                    } else {
+                        (ia, ib)
+                    }
+                    p.blocks[id].ia = thin(info_start)
+                    p.blocks[id].ib = thin(info_end)
                     p.blocks[id].a = thin(newline + 1)
                 },
                 None => {
@@ -671,7 +667,13 @@ fn html_tag_end(s: Bytes, at: u64, mut missing: Inline[bool, 4]) -> u64 {
             2 => string.as_bytes("]]>"),
             _ => string.as_bytes(">"),
         }
-        if let Some(pos) = find_bytes(s, i, close) {
+        // `<?>` does not close itself.
+        let from = if mode == 1 {
+            i + 1
+        } else {
+            i
+        }
+        if let Some(pos) = find_bytes(s, from, close) {
             return pos + size(close)
         }
         // A failed search proves the rest of this input contains no closer.
@@ -1139,6 +1141,13 @@ fn start_block(
 
 fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(), ParseLimit] {
     p.line_number += 1
+    let after_blank = p.blank_line
+    p.blank_line = blank_from(line, 0)
+    if after_blank && p.blank_line && p.blocks[p.tip].kind != 6 && p.blocks[p.tip].kind != 7 {
+        // The first blank line closed all that a blank line can close. Matching every open
+        // container again would cost their depth for each further one.
+        return Ok(())
+    }
     p.oldtip = p.tip
     p.offset = 0
     p.column = 0
@@ -2587,6 +2596,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         nonspace_column: 0,
         indent: 0,
         blank: false,
+        blank_line: false,
         partial: false,
         matched: 0,
         oldtip: 0,
@@ -2596,7 +2606,12 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         has_refs: false,
         label: string.new(),
     )
-    let mut begin = 0u64
+    // A leading byte order mark is not content.
+    let mut begin: u64 = if starts(data, 0, string.as_bytes("\u{feff}")) {
+        3
+    } else {
+        0
+    }
     // Line ends are found sixteen bytes at a time. `marks` has a bit for each one at or
     // after `begin` in the sixteen bytes from `marked`, and `scanned` is where the next
     // sixteen start.
@@ -2868,7 +2883,7 @@ fn unreplaced_span(nuls: List[u64], span: Span) -> Span {
 /// Parses Markdown into a flat tree, indexed by first child and next sibling.
 /// Node zero is the document. A zero child or sibling means end of the chain.
 /// Spans are half-open byte offsets in source. Node content is a `Slice` of the tree's
-/// `text`, which holds each NUL of the source as U+FFFD. Adjacent literal text is one
+/// `text`, which holds each NUL of the source as U+FFFD. A leading byte order mark is skipped. Adjacent literal text is one
 /// `Text` node.
 /// Returns SourceBytes, WorkItems or Nesting when a limit is met. The parser
 /// caps nesting at 128 even when the requested limit is higher, and returns

@@ -273,7 +273,8 @@ fn open_node(
         },
         // Spec 5.2.
         Item => list.append(mut out, string.as_bytes("<li>")),
-        // Spec 4.4 and 4.5: the first word of the info string is the `language-` class.
+        // Spec 4.4 and 4.5: the first word of the info string is the `language-` class. A word
+        // that already has the prefix keeps it once.
         CodeBlock(s, info) => {
             fresh_line(mut out, base)
             list.append(mut out, string.as_bytes("<pre><code"))
@@ -288,7 +289,11 @@ fn open_node(
                 end += 1
             }
             if end != 0 {
-                list.append(mut out, string.as_bytes(" class=\"language-"))
+                list.append(mut out, string.as_bytes(" class=\""))
+                let prefix = string.as_bytes("language-")
+                if end < list.len(prefix) || list.slice(b, 0, list.len(prefix)) != prefix {
+                    list.append(mut out, prefix)
+                }
                 push_escaped(mut out, list.slice(b, 0, end))
                 list.push(mut out, b'"')
             }

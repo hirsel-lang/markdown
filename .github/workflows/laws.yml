@@ -29,4 +29,7 @@ jobs:
         hirsel.ai/markdown@1/laws/l4_limits_refuse
         hirsel.ai/markdown@1/laws/l5_omit_output_is_safe
         hirsel.ai/markdown@1/laws/l6_exact_output
-      floors: '{".": 7}'
+        hirsel.ai/markdown@1/laws/l8_upstream_regressions
+        hirsel.ai/markdown@1/laws/l9_html_entities
+        hirsel.ai/markdown@1/laws/l10_byte_order_mark_spans
+      floors: '{".": 10}'

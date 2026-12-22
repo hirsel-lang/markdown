@@ -60,6 +60,24 @@ delimiters. Without a pipe the label span is the target span. The label is also 
 wikilink's one child, a `Text` node. The target must be nonempty. A wikilink stays on one
 line, and its target and label are literal strings.
 
+## Not supported
+
+No extension of GitHub Flavored Markdown is recognized. Its syntax stays CommonMark, so
+`~~a~~` and a table row are text. By number in the
+[GFM specification](https://github.github.com/gfm/), these examples do not apply:
+
+| Extension | Examples |
+|---|---|
+| Tables | 198 to 205 |
+| Task list items | 279, 280 |
+| Strikethrough | 491, 492 |
+| Autolinks without `<` and `>` | 621 to 631 |
+| Disallowed raw HTML | 652 (`Omit` drops all raw HTML instead) |
+
+Footnotes, smart punctuation and heading identifiers are not supported either.
+
+A byte order mark at the start of the source is skipped.
+
 ## Limits
 
 The caller sets `ParseBudget.source_bytes`, `work_items` and `nesting`. Nesting counts
@@ -112,7 +130,8 @@ The destination rule is the `SafeUrl` rule of
 `Tree`, not only for one from `parse`.
 
 It does not make a destination trustworthy: `https://evil.example/` is written. A `class`
-on `code` is `language-` and the first word of a fence's info string, which is the
+on `code` is `language-` and the first word of a fence's info string, without a second `language-`
+when the word has one, which is the
 author's text.
 
 ### Refusals
@@ -130,7 +149,8 @@ renders the document as HTML.
 
 ## Laws
 
-`hirsel test . --all` runs seven laws in `laws.hirsel` and `pathological.hirsel`. No expected value comes from the package.
+`hirsel test . --all` runs ten laws in `laws.hirsel`, `pathological.hirsel` and
+`upstream.hirsel`. No expected value comes from the package.
 
 1. All 652 CommonMark 0.31.2 spec examples parse to a tree with valid, nested spans and
    render under `Trusted` to the example's HTML from the upstream `spec.json`, byte for
@@ -142,10 +162,17 @@ renders the document as HTML.
    examples and 4000 seeded random documents, in both dialects. The oracle is an HTML
    tokenizer written from the WHATWG states and the scheme rule of the WHATWG URL parser.
 6. A table of exact output bytes derived by hand, and the refusals.
-7. The 25 cmark 0.31.1 pathological inputs. Thirteen render their whole expected HTML, derived
+7. The 25 cmark 0.31.1 pathological inputs, and ten more shapes from commonmark.js and
+   markdown-it. Of the cmark inputs, thirteen render their whole expected HTML, derived
    by hand from the upstream regex, within 64 work items per source byte. Eleven are deeper
    than the nesting limit of 128 (blocks, inlines or pending `[` openers) and refuse with
    `Nesting`. The `to_commonmark` row is skipped because the package renders HTML only.
+   The ten others render their whole hand-derived HTML within the same work limit.
+8. The regression examples of cmark 0.31.1 and commonmark.js render to their upstream HTML,
+   except commonmark.js 35: it drops raw HTML from an image's `alt`, while cmark and this
+   package keep it as text.
+9. All 2125 character references of the HTML standard decode to their scalars.
+10. A leading byte order mark is skipped and spans still count it.
 
 ## License
 

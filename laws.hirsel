@@ -158,6 +158,18 @@ fn spans_valid(source: String, nodes: List[markdown.Node]) -> bool {
     true
 }
 
+// A byte order mark is not content, but spans still count its three bytes.
+fn mark_spans() -> bool {
+    let source = "\u{feff}# Hi\n\u{0}\n"
+    let Ok(tree) = markdown.parse(source, CommonMark, test_budget()) else {
+        return false
+    }
+    let heading = tree.nodes[tree.nodes[0].first]
+    spans_valid(source, tree.nodes)
+        && slice_is(source, heading.span, "# Hi")
+        && slice_is(source, tree.nodes[heading.next].span, "\u{0}")
+}
+
 fn reference_span() -> bool {
     // The definition is outside the link's span. Supply it when parsing the slice.
     let source = "[x]\n\n[x]: /url\n"
@@ -1267,6 +1279,12 @@ fn exact_output() -> Result[(), ()] {
         Omit,
         "<pre><code class=\"language-&quot;&gt;&lt;script&gt;\">&lt;b&gt;&amp;\n</code></pre>\n",
     )
+    // `<?>` is not a processing instruction: its `?` cannot both open and close it.
+    renders_to(mut bad, "a <?> b\n", Trusted, "<p>a &lt;?&gt; b</p>\n")
+    renders_to(mut bad, "a <?> b ?> c\n", Trusted, "<p>a <?> b ?> c</p>\n")
+    renders_to(mut bad, "a <??> b\n", Trusted, "<p>a <??> b</p>\n")
+    renders_to(mut bad, "\u{feff}", Trusted, "")
+    renders_to(mut bad, "\u{feff}\u{feff}a\n", Trusted, "<p>\u{feff}a</p>\n")
     renders_to(
         mut bad,
         "1. a\n\n   <div>x</div>\n\n2. b\n",
@@ -1326,6 +1344,12 @@ fn l2_wiki_spans() -> Result[(), ()] {
 @test
 fn l3_reference_span() -> Result[(), ()] {
     holds(reference_span(), "the reference link span is not its use")
+}
+
+/// L10. A leading byte order mark is skipped, and spans stay offsets into the source with it.
+@test
+fn l10_byte_order_mark_spans() -> Result[(), ()] {
+    holds(mark_spans(), "a span after a byte order mark is not its source range")
 }
 
 /// L4. Source bytes, work items and nesting each refuse with their own limit.
