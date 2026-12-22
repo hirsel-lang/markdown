@@ -18,10 +18,15 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bf44d0a19ff846c0a2dfbd813923d78e57371560
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
     with:
       checks: hirsel check examples --frozen
       required: |
         hirsel.ai/markdown@1/laws/l1_commonmark_examples
         hirsel.ai/markdown@1/laws/l7_cmark_pathological_inputs
+        hirsel.ai/markdown@1/laws/l2_wiki_spans
+        hirsel.ai/markdown@1/laws/l3_reference_span
+        hirsel.ai/markdown@1/laws/l4_limits_refuse
+        hirsel.ai/markdown@1/laws/l5_omit_output_is_safe
+        hirsel.ai/markdown@1/laws/l6_exact_output
       floors: '{".": 7}'
