@@ -1874,11 +1874,12 @@ fn remove_delimiter(mut ip: Ip, id: u64) -> () {
 }
 
 fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(), ParseLimit] {
-    if ip.top == 0 {
+    if ip.top <= bottom {
         return Ok(())
     }
     let mut closer = ip.top
-    while closer != 0 && ip.delimiters[closer].prev != bottom {
+    while ip.delimiters[closer].prev > bottom {
+        admit(mut budget, 1)?
         closer = ip.delimiters[closer].prev
     }
     // One lower bound per marker, flanking class and length modulo three.

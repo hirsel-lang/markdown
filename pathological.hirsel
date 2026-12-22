@@ -7,7 +7,8 @@
 // counts block depth, inline depth and pending `[` openers against a nesting limit of 128, so
 // rows above it must refuse with `Nesting`. The rows from "emph pairs #172" on are the shapes cmark
 // lacks from commonmark.js test/test.js and markdown-it test/markdown-it/pathological.test.mjs.
-// markdown-it only bounds the time of its rows; their HTML here is derived by hand. The one `to_commonmark` row is skipped: the package renders HTML only.
+// markdown-it only bounds the time of its rows; their HTML here is derived by hand. "links between
+// emphasis" is this package's own. The one `to_commonmark` row is skipped: the package renders HTML only.
 type Expect = Html(String) | RefusesNesting | SkipCommonMarkOutput
 
 type Row {
@@ -16,7 +17,7 @@ type Row {
     expect: Expect,
 }
 
-const PATHOLOGICAL_ROWS: u64 = 35
+const PATHOLOGICAL_ROWS: u64 = 36
 
 // Work items admitted per source byte. A parse that needs more is not linear in its input.
 const WORK_PER_BYTE: u64 = 64
@@ -246,6 +247,11 @@ fn pathological_row(k: u64) -> Row {
             expect: Html(
                 "\(rep("<ul>\n<li>\n", 60))<p>x</p>\n<p>y</p>\n\(rep("</li>\n</ul>\n", 60))",
             ),
+        ),
+        34 => Row(
+            name: "links between emphasis",
+            source: "\(rep("*a* [b](c) ", 20000))d",
+            expect: Html(para("\(rep("<em>a</em> <a href=\"c\">b</a> ", 20000))d")),
         ),
         _ => Row(
             name: "nested inlines",
