@@ -1702,12 +1702,10 @@ type Bracket {
 }
 
 // An inline of the paragraph or heading being parsed. Links use zero as null, and slot
-// zero is the root.
+// zero comes before the first top-level inline. `prev` is kept only at the top level.
 type Inode {
     kind: u8,
-    parent: u32,
     first: u32,
-    last: u32,
     next: u32,
     prev: u32,
     // Source span.
@@ -1729,6 +1727,8 @@ type Target {
 // The inline parser's state. Its lists are emptied, not freed, between paragraphs.
 type Ip {
     nodes: List[Inode],
+    // The last top-level inline.
+    last: u64,
     targets: List[Target],
     extra: Bytes,
     delimiters: List[Delimiter],
@@ -1782,41 +1782,51 @@ fn origin(s: Bytes, segs: List[Seg], mut ip: Ip, x: u64, y: u64) -> (u64, u64) {
     }
 }
 
+fn add_inode(mut budget: ParseState, mut ip: Ip, node: Inode) -> Result[u64, ParseLimit] {
+    admit(mut budget, 1)?
+    let id = list.len(ip.nodes)
+    list.push(mut ip.nodes, node)
+    Ok(id)
+}
+
+// Adds a top-level inline after the last one.
 fn inode(
     mut budget: ParseState,
     mut ip: Ip,
-    parent: u64,
     kind: u8,
     a: u64,
     b: u64,
     extent: (u64, u64),
 ) -> Result[u64, ParseLimit] {
-    admit(mut budget, 1)?
     let (s, e) = extent
-    let id = list.len(ip.nodes)
-    let prev = wide(ip.nodes[parent].last)
-    list.push(
-        mut ip.nodes,
-        Inode(
-            kind,
-            parent: thin(parent),
-            first: 0,
-            last: 0,
-            next: 0,
-            prev: thin(prev),
-            s: thin(s),
-            e: thin(e),
-            a,
-            b,
-        ),
-    )
-    if prev != 0 {
-        ip.nodes[prev].next = thin(id)
-    } else {
-        ip.nodes[parent].first = thin(id)
-    }
-    ip.nodes[parent].last = thin(id)
+    let prev = ip.last
+    let id = add_inode(
+        mut budget,
+        mut ip,
+        Inode(kind, first: 0, next: 0, prev: thin(prev), s: thin(s), e: thin(e), a, b),
+    )?
+    ip.nodes[prev].next = thin(id)
+    ip.last = id
     Ok(id)
+}
+
+// Adds a text as the one child of `parent`.
+fn only_text(
+    mut budget: ParseState,
+    mut ip: Ip,
+    parent: u64,
+    a: u64,
+    b: u64,
+    extent: (u64, u64),
+) -> Result[(), ParseLimit] {
+    let (s, e) = extent
+    let id = add_inode(
+        mut budget,
+        mut ip,
+        Inode(kind: 9, first: 0, next: 0, prev: 0, s: thin(s), e: thin(e), a, b),
+    )?
+    ip.nodes[parent].first = thin(id)
+    Ok(())
 }
 
 // A text node for subject bytes `x .. y`.
@@ -1831,38 +1841,18 @@ fn text_node(
     let extent = origin(s, segs, mut ip, x, y)
     let a = ip.base + x
     let b = ip.base + y
-    inode(mut budget, mut ip, 0, 9, a, b, extent)
+    inode(mut budget, mut ip, 9, a, b, extent)
 }
 
 fn unlink(mut ip: Ip, id: u64) -> () {
-    let parent = wide(ip.nodes[id].parent)
-    let prev = wide(ip.nodes[id].prev)
-    let next = wide(ip.nodes[id].next)
-    if prev != 0 {
-        ip.nodes[prev].next = thin(next)
-    } else {
-        ip.nodes[parent].first = thin(next)
-    }
+    let prev = ip.nodes[id].prev
+    let next = ip.nodes[id].next
+    ip.nodes[wide(prev)].next = next
     if next != 0 {
-        ip.nodes[next].prev = thin(prev)
+        ip.nodes[wide(next)].prev = prev
     } else {
-        ip.nodes[parent].last = thin(prev)
+        ip.last = wide(prev)
     }
-    ip.nodes[id].prev = 0
-    ip.nodes[id].next = 0
-}
-
-fn move_child(mut ip: Ip, id: u64, parent: u64) -> () {
-    unlink(mut ip, id)
-    let last = wide(ip.nodes[parent].last)
-    ip.nodes[id].parent = thin(parent)
-    ip.nodes[id].prev = thin(last)
-    if last != 0 {
-        ip.nodes[last].next = thin(id)
-    } else {
-        ip.nodes[parent].first = thin(id)
-    }
-    ip.nodes[parent].last = thin(id)
 }
 
 fn remove_delimiter(mut ip: Ip, id: u64) -> () {
@@ -1942,38 +1932,32 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
         ip.nodes[left].e -= thin(used)
         ip.nodes[right].a += used
         ip.nodes[right].s += thin(used)
-        let extent = (wide(ip.nodes[left].e), wide(ip.nodes[right].s))
-        let parent = wide(ip.nodes[left].parent)
-        let emph = inode(
+        // Two runs of one marker have an inline between them, and it moves inside.
+        let first = ip.nodes[left].next
+        let last = wide(ip.nodes[right].prev)
+        let s = ip.nodes[left].e
+        let e = ip.nodes[right].s
+        let emph = add_inode(
             mut budget,
             mut ip,
-            parent,
-            if used == 1 {
-                14
-            } else {
-                15
-            },
-            0,
-            0,
-            extent,
+            Inode(
+                kind: if used == 1 {
+                    14
+                } else {
+                    15
+                },
+                first,
+                next: thin(right),
+                prev: thin(left),
+                s,
+                e,
+                a: 0,
+                b: 0,
+            ),
         )?
-        let mut current = wide(ip.nodes[left].next)
-        while current != right && current != 0 && current != emph {
-            let following = wide(ip.nodes[current].next)
-            move_child(mut ip, current, emph)
-            current = following
-        }
-        // Insert the new emphasis immediately after the opener.
-        unlink(mut ip, emph)
-        let next = wide(ip.nodes[left].next)
-        ip.nodes[emph].prev = thin(left)
-        ip.nodes[emph].next = thin(next)
+        ip.nodes[last].next = 0
         ip.nodes[left].next = thin(emph)
-        if next != 0 {
-            ip.nodes[next].prev = thin(emph)
-        } else {
-            ip.nodes[parent].last = thin(emph)
-        }
+        ip.nodes[right].prev = thin(emph)
         ip.delimiters[opener].next = closer
         ip.delimiters[closer].prev = opener
         if ip.delimiters[opener].count == 0 {
@@ -2200,29 +2184,21 @@ fn close_bracket(
         return Ok(())
     }
     let (_, close_end) = origin(s, segs, mut ip, after - 1, ip.at)
-    let extent = (wide(ip.nodes[bracket.node].s), close_end)
-    let id = inode(
-        mut budget,
-        mut ip,
-        0,
-        if bracket.image {
-            17
-        } else {
-            16
-        },
-        list.len(ip.targets),
-        0,
-        extent,
-    )?
-    list.push(mut ip.targets, Target(ia: da, ib: db, ta, tb))
-    let mut current = wide(ip.nodes[bracket.node].next)
-    while current != 0 && current != id {
-        let next = wide(ip.nodes[current].next)
-        move_child(mut ip, current, id)
-        current = next
-    }
     process_emphasis(mut budget, mut ip, bracket.delimiter)?
-    unlink(mut ip, bracket.node)
+    // The bracket's text becomes the link, and the inlines after it move inside.
+    admit(mut budget, 1)?
+    let id = bracket.node
+    ip.nodes[id].kind = if bracket.image {
+        17
+    } else {
+        16
+    }
+    ip.nodes[id].first = ip.nodes[id].next
+    ip.nodes[id].next = 0
+    ip.nodes[id].e = thin(close_end)
+    ip.nodes[id].a = list.len(ip.targets)
+    ip.last = id
+    list.push(mut ip.targets, Target(ia: da, ib: db, ta, tb))
     if !bracket.image {
         let mut i: u64 = 0
         while i < list.len(ip.brackets) {
@@ -2235,18 +2211,45 @@ fn close_bracket(
     Ok(())
 }
 
-// The first byte at or after `at` that starts an inline construct: one of the bytes
-// `special` marks, which are line feed, `!`, `&`, `*`, `<`, `[` to `]`, `_` and a backtick.
+// A bit for each byte that can start an inline construct: line feed, `!`, `&`, `*`, `<`,
+// `[` to `]`, `_` and a backtick. `Ip.special` marks the same bytes.
+fn special_mask(chunk: Simd[u8, 16]) -> u64 {
+    let brackets = simd.lt(simd.wrapping_sub(chunk, simd.splat(91u8)), simd.splat(3u8))
+    let low = simd.lt(simd.wrapping_sub(chunk, simd.splat(95u8)), simd.splat(2u8))
+    let marks = (simd.eq(chunk, simd.splat(10u8)) | simd.eq(chunk, simd.splat(33u8)))
+        | (simd.eq(chunk, simd.splat(38u8)) | simd.eq(chunk, simd.splat(42u8)))
+    simd.bitmask((brackets | low) | (marks | simd.eq(chunk, simd.splat(60u8))))
+}
+
+// How many runs of bytes in `special` the subject holds.
+fn special_runs(s: Bytes, special: Bytes) -> u64 {
+    let n = size(s)
+    let mut runs: u64 = 0
+    let mut before: u64 = 0
+    let mut i: u64 = 0
+    while n - i >= 16 {
+        let chunk: Simd[u8, 16] = list.lanes(s, i)
+        let found = special_mask(chunk)
+        runs += int.widen(int.count_ones(found & ~(found << 1 | before)))
+        before = found >> 15
+        i += 16
+    }
+    while i < n {
+        let here: u64 = int.widen(special[int.widen(s[i])])
+        runs += here & ~before
+        before = here
+        i += 1
+    }
+    runs
+}
+
+// The first byte at or after `at` that `special` marks.
 fn next_special(s: Bytes, special: Bytes, at: u64) -> u64 {
     let n = size(s)
     let mut i = at
     while n - i >= 16 {
         let chunk: Simd[u8, 16] = list.lanes(s, i)
-        let brackets = simd.lt(simd.wrapping_sub(chunk, simd.splat(91u8)), simd.splat(3u8))
-        let low = simd.lt(simd.wrapping_sub(chunk, simd.splat(95u8)), simd.splat(2u8))
-        let marks = (simd.eq(chunk, simd.splat(10u8)) | simd.eq(chunk, simd.splat(33u8)))
-            | (simd.eq(chunk, simd.splat(38u8)) | simd.eq(chunk, simd.splat(42u8)))
-        let found = simd.bitmask((brackets | low) | (marks | simd.eq(chunk, simd.splat(60u8))))
+        let found = special_mask(chunk)
         if found != 0 {
             let offset: u64 = int.widen(int.trailing_zeros(found))
             return i + offset
@@ -2259,10 +2262,11 @@ fn next_special(s: Bytes, special: Bytes, at: u64) -> u64 {
     i
 }
 
-// Parses the subject `s`, which holds one of the bytes in `special`, into `ip.nodes`.
+// Parses the subject `s`, which holds `runs` runs of the bytes in `special`, into `ip.nodes`.
 fn parse_inlines(
     mut budget: ParseState,
     mut ip: Ip,
+    runs: u64,
     s: Bytes,
     segs: List[Seg],
     refs: Map[String, Reference],
@@ -2270,12 +2274,10 @@ fn parse_inlines(
     let length = size(s)
     list.clear(mut ip.nodes)
     list.clear(mut ip.targets)
-    // A line of content is about a text and a break.
-    let _ = list.try_reserve(mut ip.nodes, 2 * (ip.seg_hi - ip.seg_lo) + 1)
-    list.push(
-        mut ip.nodes,
-        Inode(kind: 0, parent: 0, first: 0, last: 0, next: 0, prev: 0, s: 0, e: 0, a: 0, b: 0),
-    )
+    // Each run is about a text, itself and an emphasis or link.
+    let _ = list.try_reserve(mut ip.nodes, 3 * runs + 1)
+    list.push(mut ip.nodes, Inode(kind: 0, first: 0, next: 0, prev: 0, s: 0, e: 0, a: 0, b: 0))
+    ip.last = 0
     list.clear(mut ip.delimiters)
     list.push(
         mut ip.delimiters,
@@ -2336,7 +2338,7 @@ fn parse_inlines(
                     b = EXTRA + list.len(ip.extra)
                 }
                 let extent = origin(s, segs, mut ip, start, end + n)
-                let _ = inode(mut budget, mut ip, 0, 12, a, b, extent)?
+                let _ = inode(mut budget, mut ip, 12, a, b, extent)?
                 ip.at = end + n
             } else {
                 let _ = text_node(mut budget, mut ip, s, segs, start, start + n)?
@@ -2347,7 +2349,7 @@ fn parse_inlines(
             let next = byte(s, start + 1)
             if next == 10 {
                 let extent = origin(s, segs, mut ip, start, start + 2)
-                let _ = inode(mut budget, mut ip, 0, 11, 0, 0, extent)?
+                let _ = inode(mut budget, mut ip, 11, 0, 0, extent)?
                 ip.at = start + 2
                 while space(byte(s, ip.at)) {
                     ip.at += 1
@@ -2355,7 +2357,7 @@ fn parse_inlines(
             } else if punctuation(next) {
                 let extent = origin(s, segs, mut ip, start, start + 2)
                 let a = ip.base + start + 1
-                let _ = inode(mut budget, mut ip, 0, 9, a, a + 1, extent)?
+                let _ = inode(mut budget, mut ip, 9, a, a + 1, extent)?
                 ip.at += 2
             } else {
                 let _ = text_node(mut budget, mut ip, s, segs, start, start + 1)?
@@ -2372,7 +2374,7 @@ fn parse_inlines(
             let (line_start, break_end) = origin(s, segs, mut ip, start, start + 1)
             let mut break_start = line_start
             if content_end != start {
-                let last = wide(ip.nodes[0].last)
+                let last = ip.last
                 let (gap_start, _) = origin(s, segs, mut ip, content_end, start)
                 ip.nodes[last].b -= start - content_end
                 ip.nodes[last].e = thin(gap_start)
@@ -2386,7 +2388,6 @@ fn parse_inlines(
             inode(
                 mut budget,
                 mut ip,
-                0,
                 if hard {
                     11
                 } else {
@@ -2422,7 +2423,7 @@ fn parse_inlines(
                 let label = origin(s, segs, mut ip, label_start, end)
                 let extent = origin(s, segs, mut ip, start, end + 2)
                 let mark = list.len(ip.targets)
-                let id = inode(mut budget, mut ip, 0, 18, mark, 0, extent)?
+                let id = inode(mut budget, mut ip, 18, mark, 0, extent)?
                 let (target_from, target_to) = target
                 let (label_from, label_to) = label
                 list.push(
@@ -2432,7 +2433,7 @@ fn parse_inlines(
                 if label_start < end {
                     let a = ip.base + label_start
                     let b = ip.base + end
-                    let _ = inode(mut budget, mut ip, id, 9, a, b, label)?
+                    only_text(mut budget, mut ip, id, a, b, label)?
                 }
                 ip.at = end + 2
                 continue
@@ -2508,10 +2509,10 @@ fn parse_inlines(
                     let (da, db) = normalize_uri(s, ip.base, whole, mut ip.extra)
                     let extent = origin(s, segs, mut ip, start, end + 1)
                     let index = list.len(ip.targets)
-                    let id = inode(mut budget, mut ip, 0, 16, index, 0, extent)?
+                    let id = inode(mut budget, mut ip, 16, index, 0, extent)?
                     list.push(mut ip.targets, Target(ia: da, ib: db, ta: 0, tb: 0))
                     let inner = origin(s, segs, mut ip, start + 1, end)
-                    let _ = inode(mut budget, mut ip, id, 9, va, vb, inner)?
+                    only_text(mut budget, mut ip, id, va, vb, inner)?
                     ip.at = end + 1
                     continue
                 }
@@ -2521,7 +2522,7 @@ fn parse_inlines(
                 let extent = origin(s, segs, mut ip, start, html_end)
                 let a = ip.base + start
                 let b = ip.base + html_end
-                let _ = inode(mut budget, mut ip, 0, 13, a, b, extent)?
+                let _ = inode(mut budget, mut ip, 13, a, b, extent)?
                 ip.at = html_end
                 continue
             }
@@ -2531,7 +2532,7 @@ fn parse_inlines(
             if let Some(end) = entity(s, length, start, mut ip.extra) {
                 let extent = origin(s, segs, mut ip, start, end)
                 let b = EXTRA + list.len(ip.extra)
-                let _ = inode(mut budget, mut ip, 0, 9, EXTRA + mark, b, extent)?
+                let _ = inode(mut budget, mut ip, 9, EXTRA + mark, b, extent)?
                 ip.at = end
                 continue
             }
@@ -2582,9 +2583,10 @@ fn inline_kind(n: Inode, targets: List[Target], content: u64) -> Kind {
     }
 }
 
-// An open node while the tree is built: its index and its last child so far.
+// An open node while the tree is built: its block or inline, its index and its last child so
+// far.
 type Frame {
-    block: u64,
+    id: u64,
     node: u64,
     tail: u64,
 }
@@ -2721,6 +2723,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
     }
     let mut ip = Ip(
         nodes: list.new(),
+        last: 0,
         targets: list.new(),
         extra: replace(mut p.extra, list.new()),
         delimiters: list.new(),
@@ -2758,7 +2761,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             if blk.kind == 1 && wide(blk.a) == wide(blk.b) {
                 continue
             }
-            while stack[list.len(stack) - 1].block != wide(blk.parent) {
+            while stack[list.len(stack) - 1].id != wide(blk.parent) {
                 let _ = list.pop(mut stack)
             }
         }
@@ -2803,7 +2806,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             mut nodes,
             Node(kind, span: Span(start: wide(blk.start), end: wide(blk.end)), first: 0, next: 0),
         )
-        list.push(mut stack, Frame(block: id, node: n, tail: 0))
+        list.push(mut stack, Frame(id, node: n, tail: 0))
         if blk.kind != 1 && blk.kind != 2 {
             continue
         }
@@ -2822,7 +2825,8 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             nodes[n].span = Span(start: whole_start, end: whole_end)
         }
         // A literal run needs neither a delimiter stack nor bracket bookkeeping.
-        if next_special(s, ip.special, 0) == subject {
+        let runs = special_runs(s, ip.special)
+        if runs == 0 {
             if wide(blk.depth) + 1 > budget.nesting {
                 return Error(Nesting)
             }
@@ -2839,9 +2843,11 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             )
             continue
         }
-        parse_inlines(mut budget, mut ip, s, p.segs, p.refs)?
-        let mut cur = wide(ip.nodes[0].first)
-        let mut depth = wide(blk.depth) + 1
+        parse_inlines(mut budget, mut ip, runs, s, p.segs, p.refs)?
+        let _ = list.try_reserve(mut nodes, list.len(ip.nodes))
+        let mut cur = wide(ip.nodes[0].next)
+        let top = wide(blk.depth) + 1
+        let mut depth = top
         while cur != 0 {
             if depth > budget.nesting {
                 return Error(Nesting)
@@ -2874,21 +2880,17 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
                     ),
                 )
                 if nd.first != 0 {
-                    list.push(mut stack, Frame(block: ABSENT, node: at, tail: 0))
+                    list.push(mut stack, Frame(id: cur, node: at, tail: 0))
                     cur = wide(nd.first)
                     depth += 1
                     continue
                 }
             }
-            while cur != 0 && ip.nodes[cur].next == 0 {
-                cur = wide(ip.nodes[cur].parent)
-                if cur != 0 {
-                    let _ = list.pop(mut stack)
-                    depth -= 1
-                }
-            }
-            if cur != 0 {
-                cur = wide(ip.nodes[cur].next)
+            cur = wide(nd.next)
+            while cur == 0 && depth > top {
+                cur = wide(ip.nodes[stack[list.len(stack) - 1].id].next)
+                let _ = list.pop(mut stack)
+                depth -= 1
             }
         }
     }
