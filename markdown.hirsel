@@ -1737,11 +1737,16 @@ type Ip {
     next_run: List[u64],
     runs: List[u64],
     longest_run: u64,
-    link_ends: List[LinkEnds],
+    // Where the last run without spaces scanned for a bare destination ends, its unmatched
+    // `(`, and the first of them not yet passed.
+    run_end: u64,
+    opens: List[u64],
+    open: u64,
+    // Bytes read for inline links and not yet charged.
+    scanned: u64,
     label: String,
     special: Bytes,
     has_ticks: bool,
-    has_links: bool,
     has_refs: bool,
     wiki: bool,
     at: u64,
@@ -2152,10 +2157,10 @@ fn close_bracket(
     let mut ta: u64 = 0
     let mut tb: u64 = 0
     let mut matched = false
-    if byte(s, after) == 40 && ip.has_links {
-        if let Some(
-            (xa, xb, ya, yb, end),
-        ) = inline_link(s, ip.base, ip.link_ends, mut ip.extra, after + 1) {
+    if byte(s, after) == 40 {
+        let link = inline_link(mut ip, s, after + 1)
+        admit(mut budget, replace(mut ip.scanned, 0))?
+        if let Some((xa, xb, ya, yb, end)) = link {
             da = xa
             db = xb
             ta = ya
@@ -2290,7 +2295,7 @@ fn parse_inlines(
     ip.top = 0
     admit(mut budget, 1)?
     backtick_ends(mut budget, mut ip, s)?
-    scan_link_ends(mut budget, mut ip, s)?
+    ip.run_end = 0
     let mut missing: Inline[bool, 4] = [false; 4]
     while ip.at < length {
         let start = ip.at
@@ -2724,11 +2729,13 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         next_run: list.new(),
         runs: list.new(),
         longest_run: 0,
-        link_ends: list.new(),
+        run_end: 0,
+        opens: list.new(),
+        open: 0,
+        scanned: 0,
         label: replace(mut p.label, string.new()),
         special: take special,
         has_ticks: false,
-        has_links: false,
         has_refs: p.has_refs,
         wiki: dialect == Wiki,
         at: 0,
@@ -3046,140 +3053,106 @@ fn backtick_ends(mut budget: ParseState, mut ip: Ip, s: Bytes) -> Result[(), Par
     Ok(())
 }
 
-// A failed inline link can leave another bracket much later in the same
-// tentative destination. Index the stopping points once so a series of
-// failures cannot rescan a long common suffix.
-type LinkEnds {
-    bare: u64,
-    angle: u64,
-    single_quote: u64,
-    double_quote: u64,
-    paren: u64,
-    spaces: u64,
+// Past spaces and tabs with at most one line ending.
+fn inline_space(s: Bytes, at: u64) -> u64 {
+    let mut end = at
+    while space(byte(s, end)) {
+        end += 1
+    }
+    if byte(s, end) == 10 {
+        end += 1
+        while space(byte(s, end)) {
+            end += 1
+        }
+    }
+    end
 }
 
-fn scan_link_ends(mut budget: ParseState, mut ip: Ip, s: Bytes) -> Result[(), ParseLimit] {
-    let Some(first) = find_bytes(s, 0, string.as_bytes("](")) else {
-        ip.has_links = false
-        return Ok(())
-    }
-    ip.has_links = true
+// The first unescaped `close` from `at`, unless `stop` or `other` comes first.
+fn unescaped(mut ip: Ip, s: Bytes, at: u64, close: u8, stop: u8, other: u8) -> Option[u64] {
     let length = size(s)
-    let missing = length + 1
-    admit(mut budget, missing)?
-    // Only the entries after the first `](` are read, and each is written below.
-    let last = LinkEnds(
-        bare: length,
-        angle: missing,
-        single_quote: missing,
-        double_quote: missing,
-        paren: missing,
-        spaces: length,
-    )
-    if list.len(ip.link_ends) < missing {
-        list.fill(mut ip.link_ends, missing - list.len(ip.link_ends), last)
+    let mut i = at
+    while i < length && s[i] != close && s[i] != stop && s[i] != other {
+        i += if s[i] == b'\\' && punctuation(byte(s, i + 1)) {
+            2
+        } else {
+            1
+        }
     }
-    ip.link_ends[length] = last
-    let mut at = length
-    while at != first {
-        at -= 1
-        let c = s[at]
-        if c == b'\\' && punctuation(byte(s, at + 1)) {
-            let followed = ip.link_ends[at + 2]
-            ip.link_ends[
-                at
-            ] = LinkEnds(
-                bare: followed.bare,
-                angle: followed.angle,
-                single_quote: followed.single_quote,
-                double_quote: followed.double_quote,
-                paren: followed.paren,
-                spaces: at,
-            )
-            continue
-        }
-        let next = ip.link_ends[at + 1]
-        let bare = if c <= 32 || c == 127 || c == b')' {
-            at
-        } else if c == b'(' {
-            let close = next.bare
-            if close < length && s[close] == b')' {
-                ip.link_ends[close + 1].bare
-            } else {
-                missing
-            }
-        } else {
-            next.bare
-        }
-        let angle = if c == b'>' {
-            at
-        } else if c == b'<' || c == 10 {
-            missing
-        } else {
-            next.angle
-        }
-        let paren = if c == b')' {
-            at
-        } else if c == b'(' {
-            missing
-        } else {
-            next.paren
-        }
-        ip.link_ends[at] = LinkEnds(
-            bare,
-            angle,
-            single_quote: if c == 39 {
-                at
-            } else {
-                next.single_quote
-            },
-            double_quote: if c == b'"' {
-                at
-            } else {
-                next.double_quote
-            },
-            paren,
-            spaces: if space(c) {
-                next.spaces
-            } else {
-                at
-            },
-        )
+    ip.scanned += i - at
+    if byte(s, i) == close {
+        Some(i)
+    } else {
+        None
     }
-    Ok(())
 }
 
-fn inline_space(s: Bytes, ends: List[LinkEnds], at: u64) -> u64 {
-    let after = ends[at].spaces
-    if byte(s, after) == 10 {
-        ends[after + 1].spaces
+// The end of the bare destination at `start`, unless a `(` in it is unmatched. A scan that
+// ends at the `)` of the link is not repeated, as the link then holds. Any other scan reaches
+// the end of the run without spaces, and its unmatched `(` answer for the later links there.
+fn bare_end(mut ip: Ip, s: Bytes, start: u64) -> Option[u64] {
+    if start <= ip.run_end {
+        while ip.open < list.len(ip.opens) && ip.opens[ip.open] < start - 1 {
+            ip.open += 1
+        }
+        if ip.open < list.len(ip.opens) && ip.opens[ip.open] == start - 1 {
+            return if ip.open + 1 == list.len(ip.opens) {
+                Some(ip.run_end)
+            } else {
+                None
+            }
+        }
     } else {
-        after
+        list.clear(mut ip.opens)
+        ip.open = 0
+    }
+    let known = list.len(ip.opens)
+    let length = size(s)
+    let mut at = start
+    while at < length {
+        let c = s[at]
+        if c <= 32 || c == 127 {
+            break
+        }
+        if c == b'(' {
+            list.push(mut ip.opens, at)
+        } else if c == b')' {
+            if list.len(ip.opens) == known {
+                ip.scanned += at - start
+                return Some(at)
+            }
+            let _ = list.pop(mut ip.opens)
+        } else if c == b'\\' && punctuation(byte(s, at + 1)) {
+            at += 1
+        }
+        at += 1
+    }
+    ip.scanned += at - start
+    ip.run_end = at
+    if list.len(ip.opens) == known {
+        Some(at)
+    } else {
+        None
     }
 }
 
 // An inline link's destination and title text ranges and its end, from after its `(`.
-fn inline_link(
-    s: Bytes,
-    base: u64,
-    ends: List[LinkEnds],
-    mut extra: Bytes,
-    at: u64,
-) -> Option[(u64, u64, u64, u64, u64)] {
-    let length = size(s)
-    let begin = inline_space(s, ends, at)
+fn inline_link(mut ip: Ip, s: Bytes, at: u64) -> Option[(u64, u64, u64, u64, u64)] {
+    let begin = inline_space(s, at)
     let angle = byte(s, begin) == b'<'
     let start = if angle {
         begin + 1
     } else {
         begin
     }
-    let stop = if angle {
-        ends[start].angle
+    let Some(stop) = if angle {
+        unescaped(mut ip, s, start, b'>', b'<', 10)
     } else {
-        ends[start].bare
+        bare_end(mut ip, s, start)
+    } else {
+        return None
     }
-    if stop > length || !angle && start == stop && byte(s, stop) != b')' {
+    if !angle && start == stop && byte(s, stop) != b')' {
         return None
     }
     let after_dest = if angle {
@@ -3187,30 +3160,29 @@ fn inline_link(
     } else {
         stop
     }
-    let mut next = inline_space(s, ends, after_dest)
+    let mut next = inline_space(s, after_dest)
     let mut title_start = next
     let mut title_end = next
-    if next > after_dest && next < length {
-        let quote = s[next]
-        let after_quote = ends[next + 1]
+    if next > after_dest {
+        let quote = byte(s, next)
         let close = match quote {
-            34 => after_quote.double_quote,
-            39 => after_quote.single_quote,
-            40 => after_quote.paren,
-            _ => length + 1,
+            34 | 39 => unescaped(mut ip, s, next + 1, quote, quote, quote),
+            40 => unescaped(mut ip, s, next + 1, b')', b'(', b'('),
+            _ => None,
         }
-        if close < length {
+        if let Some(close) = close {
             title_start = next + 1
             title_end = close
-            next = inline_space(s, ends, close + 1)
+            next = inline_space(s, close + 1)
         }
     }
     if byte(s, next) != b')' {
         return None
     }
-    let raw = unescape(list.slice(s, 0, stop), base, start, mut extra, true)
-    let (da, db) = normalize_uri(s, base, raw, mut extra)
-    let (ta, tb) = unescape(list.slice(s, 0, title_end), base, title_start, mut extra, true)
+    let base = ip.base
+    let raw = unescape(list.slice(s, 0, stop), base, start, mut ip.extra, true)
+    let (da, db) = normalize_uri(s, base, raw, mut ip.extra)
+    let (ta, tb) = unescape(list.slice(s, 0, title_end), base, title_start, mut ip.extra, true)
     Some((da, db, ta, tb, next + 1))
 }
 
