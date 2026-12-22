@@ -2211,26 +2211,32 @@ fn close_bracket(
     Ok(())
 }
 
+// Two tables that mark the bytes `Ip.special` marks: a byte is special if the entries for its
+// low and high four bits share a bit.
+const SPECIAL_LOW: Inline[u8, 16] = [16, 2, 0, 0, 0, 0, 2, 0, 0, 0, 3, 8, 12, 8, 0, 8]
+
+const SPECIAL_HIGH: Inline[u8, 16] = [1, 0, 2, 4, 0, 8, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
 // A bit for each byte that can start an inline construct: line feed, `!`, `&`, `*`, `<`,
-// `[` to `]`, `_` and a backtick. `Ip.special` marks the same bytes.
+// `[` to `]`, `_` and a backtick.
 fn special_mask(chunk: Simd[u8, 16]) -> u64 {
-    let brackets = simd.lt(simd.wrapping_sub(chunk, simd.splat(91u8)), simd.splat(3u8))
-    let low = simd.lt(simd.wrapping_sub(chunk, simd.splat(95u8)), simd.splat(2u8))
-    let marks = (simd.eq(chunk, simd.splat(10u8)) | simd.eq(chunk, simd.splat(33u8)))
-        | (simd.eq(chunk, simd.splat(38u8)) | simd.eq(chunk, simd.splat(42u8)))
-    simd.bitmask((brackets | low) | (marks | simd.eq(chunk, simd.splat(60u8))))
+    let low = simd.swizzle(simd.from(SPECIAL_LOW), chunk & simd.splat(15u8))
+    let high = simd.swizzle(simd.from(SPECIAL_HIGH), chunk >> 4)
+    simd.bitmask(simd.eq(low & high, simd.splat(0u8))) ^ 0xffff
 }
 
-// How many runs of bytes in `special` the subject holds.
-fn special_runs(s: Bytes, special: Bytes) -> u64 {
+// How many runs of bytes in `special` the subject holds at or after `at`.
+fn special_runs(s: Bytes, special: Bytes, at: u64) -> u64 {
     let n = size(s)
     let mut runs: u64 = 0
     let mut before: u64 = 0
-    let mut i: u64 = 0
+    let mut i = at
     while n - i >= 16 {
         let chunk: Simd[u8, 16] = list.lanes(s, i)
         let found = special_mask(chunk)
-        runs += int.widen(int.count_ones(found & ~(found << 1 | before)))
+        if found != 0 {
+            runs += int.widen(int.count_ones(found & ~(found << 1 | before)))
+        }
         before = found >> 15
         i += 16
     }
@@ -2822,8 +2828,8 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             nodes[n].span = Span(start: whole_start, end: whole_end)
         }
         // A literal run needs neither a delimiter stack nor bracket bookkeeping.
-        let runs = special_runs(s, ip.special)
-        if runs == 0 {
+        let first = next_special(s, ip.special, 0)
+        if first == subject {
             if wide(blk.depth) + 1 > budget.nesting {
                 return Error(Nesting)
             }
@@ -2840,6 +2846,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             )
             continue
         }
+        let runs = special_runs(s, ip.special, first)
         parse_inlines(mut budget, mut ip, runs, s, p.segs, p.refs)?
         let _ = list.try_reserve(mut nodes, list.len(ip.nodes))
         let mut cur = wide(ip.nodes[0].next)
