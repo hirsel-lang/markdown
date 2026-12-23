@@ -12,10 +12,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/markdown",
                 major: 1,
-                root: "sha256:674024fe679c2852faf9a98667d9978879ae053d3b1bf360db7ef13420bedc39",
+                root: "sha256:9257faca8c4b1d3c4d263c03e98e06cc3bf54367689c6d03df75dfa6c4297573",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/markdown",
-                    rev: "8b21e20506f067f990457ee9f173700f693d4f2d",
+                    rev: "f4bf1cf43d6c3e2745771534628d507f2350ade8",
                 ),
                 authority: [],
             ),
