@@ -197,8 +197,6 @@ fn holds(ok: bool, take why: String) -> Result[(), ()] {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------------------
-// Bytes
 fn space(c: u8) -> bool {
     c == b'\t' || c == b'\n' || c == 0x0cu8 || c == b' '
 }
@@ -285,9 +283,7 @@ fn word_is(raw: Bytes, word: String) -> bool {
     raw == string.as_bytes(word)
 }
 
-// ---------------------------------------------------------------------------------------
-// HTML tokenizer (WHATWG HTML 13.2.5)
-// What a browser reads as markup: every tag with its attributes, values decoded, and a count
+// What a browser reads as markup (tokenizer of WHATWG HTML 13.2.5): every tag with its attributes, values decoded, and a count
 // of everything else that is not text (comments, declarations, processing instructions and
 // a tag the input ends inside).
 type Tag {
@@ -758,8 +754,6 @@ fn tokenize(input: Bytes) -> Doc {
     doc
 }
 
-// ---------------------------------------------------------------------------------------
-// The `Omit` guarantee
 // The scheme a browser reads from `raw` (WHATWG URL, scheme start and scheme states): it
 // strips leading and trailing C0 controls and spaces and drops tabs and line breaks first.
 fn browser_scheme(raw: Bytes) -> Option[Bytes] {
@@ -1179,8 +1173,6 @@ fn omit_output_is_safe() -> Result[(), ()] {
     )
 }
 
-// ---------------------------------------------------------------------------------------
-// Exact output
 fn renders_to(mut bad: String, source: String, policy: markdown.RawHtml, want: String) {
     let mut out: Bytes = list.new()
     list.append(mut out, b"seed<")
