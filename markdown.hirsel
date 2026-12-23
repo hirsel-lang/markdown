@@ -3151,11 +3151,13 @@ fn inline_link(mut ip: Ip, s: Bytes, at: u64) -> Option[(u64, u64, u64, u64, u64
     } else {
         begin
     }
-    let Some(stop) = if angle {
-        unescaped(mut ip, s, start, b'>', b'<', 10)
-    } else {
-        bare_end(mut ip, s, start)
-    } else {
+    let Some(stop) = (
+        if angle {
+            unescaped(mut ip, s, start, b'>', b'<', 10)
+        } else {
+            bare_end(mut ip, s, start)
+        }
+    ) else {
         return None
     }
     if !angle && start == stop && byte(s, stop) != b')' {
