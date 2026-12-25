@@ -269,19 +269,7 @@ fn starts(s: Bytes, at: u64, prefix: Bytes) -> bool {
 }
 
 fn find_bytes(s: Bytes, from: u64, pat: Bytes) -> Option[u64] {
-    let n = size(s)
-    let m = size(pat)
-    let mut i = from
-    while i + m <= n {
-        let Some(hit) = list.find_byte(s, i, n, pat[0]) else {
-            return None
-        }
-        if list.starts_with_at(s, hit, pat) {
-            return Some(hit)
-        }
-        i = hit + 1
-    }
-    None
+    std.list.find_bytes(s, from, pat)
 }
 
 fn contains(s: Bytes, pat: Bytes) -> bool {
