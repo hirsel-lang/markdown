@@ -1310,6 +1310,56 @@ fn l10_byte_order_mark_spans() -> Result[(), ()] {
     holds(mark_spans(), "a span after a byte order mark is not its source range")
 }
 
+@test
+fn l11_gfm_strikethrough() -> Result[(), ()] {
+    let budget = test_budget()
+    let Ok(gfm) = markdown.parse("~~strike~~", Gfm, budget) else {
+        fail("GFM strikethrough did not parse")
+    }
+    let stream = markdown.events(gfm)
+    let mut saw_strike = false
+    for event in stream {
+        match event {
+            Start(Strikethrough) => { saw_strike = true },
+            _ => {},
+        }
+    }
+    if !saw_strike {
+        fail("event stream omitted GFM strikethrough")
+    }
+    let Ok(gfm_for_html) = markdown.parse("~~strike~~", Gfm, budget) else {
+        fail("GFM strikethrough did not parse for HTML")
+    }
+    let mut out: Bytes = list.new()
+    if let Error(_) = markdown.render(mut out, gfm_for_html, Trusted) {
+        fail("GFM strikethrough did not render")
+    }
+    if out != string.as_bytes("<p><del>strike</del></p>\n") {
+        fail("GFM strikethrough output mismatch")
+    }
+    let Ok(single) = markdown.parse("~literal~", Gfm, budget) else {
+        fail("single tilde parse failed")
+    }
+    list.clear(mut out)
+    if let Error(_) = markdown.render(mut out, single, Trusted) {
+        fail("single tilde render failed")
+    }
+    if out != string.as_bytes("<p>~literal~</p>\n") {
+        fail("single tildes were treated as strikethrough")
+    }
+    let Ok(commonmark) = markdown.parse("~~strike~~", CommonMark, budget) else {
+        fail("CommonMark parse failed")
+    }
+    list.clear(mut out)
+    if let Error(_) = markdown.render(mut out, commonmark, Trusted) {
+        fail("CommonMark render failed")
+    }
+    if out != string.as_bytes("<p>~~strike~~</p>\n") {
+        fail("CommonMark changed while adding GFM strikethrough")
+    }
+    Ok(())
+}
+
 /// L4. Source bytes, work items and nesting each refuse with their own limit.
 @test
 fn l4_limits_refuse() -> Result[(), ()] {

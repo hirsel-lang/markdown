@@ -319,6 +319,7 @@ fn open_node(
         // Spec 6.2.
         Emphasis => list.append(mut out, string.as_bytes("<em>")),
         Strong => list.append(mut out, string.as_bytes("<strong>")),
+        Strikethrough => list.append(mut out, string.as_bytes("<del>")),
         // A wikilink has no destination the renderer could know. Its label is its text child.
         Wikilink(_, _) => {},
     }
@@ -359,6 +360,7 @@ fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool) {
         },
         Emphasis => list.append(mut out, string.as_bytes("</em>")),
         Strong => list.append(mut out, string.as_bytes("</strong>")),
+        Strikethrough => list.append(mut out, string.as_bytes("</del>")),
         _ => {},
     }
 }

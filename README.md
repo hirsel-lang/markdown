@@ -5,7 +5,8 @@ A CommonMark 0.31.2 parser and HTML renderer for Hirsel. The package is
 
 The parser returns a tree of nodes with byte spans into your source and the text they
 hold. The renderer writes that tree as HTML into a buffer you own, and is safe for
-Markdown you did not write.
+Markdown you did not write. `markdown.events(tree)` provides a document-order event view
+over the same content slices.
 
 ## Parsing
 
@@ -31,8 +32,9 @@ while id != 0 {
 ```
 
 `markdown.parse(source, dialect, budget)` returns `Result[markdown.Tree,
-markdown.ParseLimit]`. Pass `CommonMark` for the standard grammar or `Wiki` to also
-recognize `[[target]]` and `[[target|label]]` in inline content.
+markdown.ParseLimit]`. Pass `CommonMark` for the standard grammar, `Wiki` to also recognize `[[target]]` and
+`[[target|label]]` in inline content, or `Gfm` to enable GFM strikethrough (`~~text~~`)
+and the Wiki inline extension.
 
 ## The tree
 
@@ -60,21 +62,27 @@ delimiters. Without a pipe the label span is the target span. The label is also 
 wikilink's one child, a `Text` node. The target must be nonempty. A wikilink stays on one
 line, and its target and label are literal strings.
 
-## Not supported
+## GFM coverage
 
-No extension of GitHub Flavored Markdown is recognized. Its syntax stays CommonMark, so
-`~~a~~` and a table row are text. By number in the
+`Gfm` currently implements strikethrough. Tables, task list items and footnotes remain
+CommonMark text and are scheduled for a later extension. By number in the
 [GFM specification](https://github.github.com/gfm/), these examples do not apply:
 
 | Extension | Examples |
 |---|---|
 | Tables | 198 to 205 |
 | Task list items | 279, 280 |
-| Strikethrough | 491, 492 |
+| Footnotes | extension syntax |
 | Autolinks without `<` and `>` | 621 to 631 |
 | Disallowed raw HTML | 652 (`Omit` drops all raw HTML instead) |
 
 Footnotes, smart punctuation and heading identifiers are not supported either.
+
+## Events
+
+`markdown.events(tree)` returns `List[markdown.Event]`. Structural nodes emit `Start`
+and `End`, while text, code, HTML and line breaks emit leaf events. A leaf's `Slice`
+indexes `tree.text`, so the event stream does not allocate copies of content.
 
 A byte order mark at the start of the source is skipped.
 

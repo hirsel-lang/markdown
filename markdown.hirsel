@@ -42,6 +42,7 @@ pub type Kind: key =
     | HtmlInline(Slice)
     | Emphasis
     | Strong
+    | Strikethrough
     | Link(Slice, Slice)
     | Image(Slice, Slice)
     | Wikilink(Span, Span)
@@ -51,6 +52,24 @@ pub type Node: key {
     span: Span,
     first: u64,
     next: u64,
+}
+
+/// A lossless event view of a parsed tree. Structural nodes produce `Start` and `End`
+/// events. Leaf nodes retain their decoded content slices, so callers can stream the
+/// tree without rebuilding owned strings.
+pub type Event: key =
+    Start(Kind)
+    | End(Kind)
+    | Text(Slice)
+    | Code(Slice)
+    | Html(Slice)
+    | SoftBreak
+    | HardBreak
+    | Rule
+
+type EventFrame {
+    id: u64,
+    entered: bool,
 }
 
 /// A parsed document: the nodes in document order, and the text their slices index.
@@ -65,7 +84,7 @@ pub type ParseBudget: key {
     nesting: u64,
 }
 
-pub type Dialect: key = CommonMark | Wiki
+pub type Dialect: key = CommonMark | Wiki | Gfm
 
 pub type ParseLimit: key = SourceBytes | WorkItems | Nesting
 
@@ -1738,6 +1757,7 @@ type Ip {
     has_ticks: bool,
     has_refs: bool,
     wiki: bool,
+    gfm: bool,
     at: u64,
     top: u64,
     // Where the subject starts in the text, and its lines.
@@ -1867,8 +1887,8 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
         closer = ip.delimiters[closer].prev
     }
     // One lower bound per marker, flanking class and length modulo three.
-    let mut bounds: Inline[u64, 12] = [0; 12]
-    for k in 0u64 .. 12 {
+    let mut bounds: Inline[u64, 18] = [0; 18]
+    for k in 0u64 .. 18 {
         bounds[k] = bottom
     }
     while closer != 0 {
@@ -1877,11 +1897,7 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
             continue
         }
         let marker = ip.delimiters[closer].marker
-        let marker_base: u64 = if marker == 42 {
-            0
-        } else {
-            6
-        }
+        let marker_base: u64 = if marker == 42 { 0 } else if marker == 95 { 6 } else { 12 }
         let flanking_class: u64 = if ip.delimiters[closer].opens {
             3
         } else {
@@ -1907,7 +1923,9 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
             }
             continue
         }
-        let used: u64 = if ip.delimiters[opener].count >= 2 && ip.delimiters[closer].count >= 2 {
+        let used: u64 = if marker == 126 {
+            2
+        } else if ip.delimiters[opener].count >= 2 && ip.delimiters[closer].count >= 2 {
             2
         } else {
             1
@@ -1930,11 +1948,7 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
             mut budget,
             mut ip,
             Inode(
-                kind: if used == 1 {
-                    14
-                } else {
-                    15
-                },
+                kind: if marker == 126 { 19 } else if used == 1 { 14 } else { 15 },
                 first,
                 next: thin(right),
                 prev: thin(left),
@@ -2398,7 +2412,13 @@ fn parse_inlines(
             }
             continue
         }
-        if c == 42 || c == 95 {
+        if c == 42 || c == 95 || c == 126 {
+            if c == 126 && (!ip.gfm || run(s, start, c) < 2) {
+                let end = next_special(s, ip.special, start + 1)
+                let _ = text_node(mut budget, mut ip, s, segs, start, end)?
+                ip.at = end
+                continue
+            }
             handle_delimiter(mut budget, mut ip, s, segs)?
             continue
         }
@@ -2549,6 +2569,9 @@ fn text_slice(a: u64, b: u64, content: u64) -> Slice {
 }
 
 fn inline_kind(n: Inode, targets: List[Target], content: u64) -> Kind {
+    if n.kind == 19 {
+        return Strikethrough
+    }
     if n.kind >= 16 {
         let to = targets[n.a]
         if n.kind == 18 {
@@ -2708,7 +2731,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
     let content = list.len(p.text)
     let mut special: Bytes = list.new()
     list.fill(mut special, 256, 0u8)
-    for marker in string.as_bytes("\n`\\*_[]!<&") {
+    for marker in string.as_bytes("\n`\\*_~[]!<&") {
         special[int.widen(marker)] = 1
     }
     let mut ip = Ip(
@@ -2731,7 +2754,8 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         special: take special,
         has_ticks: false,
         has_refs: p.has_refs,
-        wiki: dialect == Wiki,
+        wiki: dialect == Wiki || dialect == Gfm,
+        gfm: dialect == Gfm,
         at: 0,
         top: 0,
         base: 0,
@@ -2974,6 +2998,58 @@ pub fn parse(source: String, dialect: Dialect, limits: ParseBudget) -> Result[Tr
         }
     }
     Ok(take tree)
+}
+
+fn event_open(mut out: List[Event], kind: Kind) {
+    match kind {
+        Text(slice) => list.push(mut out, Text(slice)),
+        Code(slice) => list.push(mut out, Code(slice)),
+        HtmlInline(slice) => list.push(mut out, Html(slice)),
+        HtmlBlock(slice) => list.push(mut out, Html(slice)),
+        SoftBreak => list.push(mut out, SoftBreak),
+        HardBreak => list.push(mut out, HardBreak),
+        ThematicBreak => list.push(mut out, Rule),
+        _ => list.push(mut out, Start(kind)),
+    }
+}
+
+fn event_close(mut out: List[Event], kind: Kind) {
+    match kind {
+        Text(_) | Code(_) | HtmlInline(_) | HtmlBlock(_) | SoftBreak | HardBreak | ThematicBreak => {},
+        _ => list.push(mut out, End(kind)),
+    }
+}
+
+/// Returns the parser's tree as a document-order event stream. The returned list borrows
+/// no node storage, and every `Slice` still indexes `tree.text`.
+pub fn events(tree: Tree) -> List[Event] {
+    let mut out: List[Event] = list.new()
+    if list.len(tree.nodes) == 0 {
+        return take out
+    }
+    let mut frames: List[EventFrame] = list.new()
+    list.push(mut frames, EventFrame(id: 0, entered: false))
+    while list.len(frames) != 0 {
+        let top = list.len(frames) - 1
+        let id = frames[top].id
+        let kind = tree.nodes[id].kind
+        if !frames[top].entered {
+            frames[top].entered = true
+            event_open(mut out, kind)
+            let child = tree.nodes[id].first
+            if child != 0 {
+                list.push(mut frames, EventFrame(id: child, entered: false))
+            }
+        } else {
+            let next = tree.nodes[id].next
+            event_close(mut out, kind)
+            let _ = list.pop(mut frames)
+            if next != 0 {
+                list.push(mut frames, EventFrame(id: next, entered: false))
+            }
+        }
+    }
+    take out
 }
 
 fn wiki_end(s: Bytes, start: u64) -> Option[(u64, u64)] {
