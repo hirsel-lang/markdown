@@ -9,6 +9,7 @@
 | cmark | The 23 regression examples | `upstream.hirsel` | commonmark/cmark 0.31.1 `bb3678d7a73cb02d35c8876ecd097072636200a8` `test/regression.txt` | BSD-2-Clause (CommonMark) |
 | commonmark.js | The regression examples, without number 35, and pathological input shapes | `upstream.hirsel`, `pathological.hirsel` | commonmark/commonmark.js `898886961b49c1df1175666d03c3ac66c9cc9040` `test/regression.txt`, `test/test.js` | BSD-2-Clause (CommonMark) |
 | markdown-it | Pathological input shapes | `pathological.hirsel` | markdown-it/markdown-it `eafcdc02e8ec3a3078164285a2e47d66465206c3` `test/markdown-it/pathological.test.mjs` | MIT |
+| pulldown-cmark | Rules for tables, footnotes, task lists and strikethrough, HTML output of the `Gfm` dialect, expected HTML | `markdown.hirsel`, `render.hirsel`, `laws.hirsel` | pulldown-cmark/pulldown-cmark 0.13.0 `f17d98ae9e7ef9c3be601fcb1c9fbd536d3cb873` | MIT |
 | html5lib-tests | The named character references and their scalars | `upstream.hirsel` | html5lib/html5lib-tests `c5495c539ca8a79c3c5107f5f14010bcff9a35d5` `tokenizer/namedEntities.test` | MIT |
 
 ## BSD-2-Clause (CommonMark)
@@ -74,6 +75,28 @@ HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
+
+## MIT (pulldown-cmark)
+
+Copyright 2015 Google Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 
 ## MIT (html5lib-tests)
 

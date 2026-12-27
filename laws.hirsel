@@ -22,8 +22,8 @@ fn example_text(s: String, mut c: std.json.Cursor) -> Result[String, std.json.Er
     Ok(take text)
 }
 
-fn renders(source: String, html: String) -> bool {
-    let Ok(tree) = markdown.parse(source, CommonMark, test_budget()) else {
+fn renders(source: String, dialect: markdown.Dialect, html: String) -> bool {
+    let Ok(tree) = markdown.parse(source, dialect, test_budget()) else {
         return false
     }
     if !spans_valid(source, tree.nodes) {
@@ -141,7 +141,7 @@ fn commonmark_examples() -> Result[(), ()] {
         position = next
         let pair = result.unwrap(std.json.decode(row, example_pair))
         count += 1
-        if list.len(pair) != 2 || !renders(pair[0], pair[1]) {
+        if list.len(pair) != 2 || !renders(pair[0], CommonMark, pair[1]) {
             fail("CommonMark example \(count) does not render to its spec HTML")
         }
     }
@@ -213,7 +213,7 @@ fn reference_span() -> bool {
     }
     let mut extracted = string.from(string.slice(source, link.span.start, link.span.end))
     string.push(mut extracted, "\n\n[x]: /url\n")
-    renders(extracted, "<p><a href=\"/url\">x</a></p>\n")
+    renders(extracted, CommonMark, "<p><a href=\"/url\">x</a></p>\n")
 }
 
 fn holds(ok: bool, take why: String) -> Result[(), ()] {
@@ -836,6 +836,16 @@ fn allowed_element(name: Bytes) -> bool {
         || word_is(name, "img")
         || word_is(name, "em")
         || word_is(name, "strong")
+        || word_is(name, "del")
+        || word_is(name, "table")
+        || word_is(name, "thead")
+        || word_is(name, "tbody")
+        || word_is(name, "tr")
+        || word_is(name, "th")
+        || word_is(name, "td")
+        || word_is(name, "input")
+        || word_is(name, "sup")
+        || word_is(name, "div")
 }
 
 // The attributes each of them may carry.
@@ -848,6 +858,18 @@ fn allowed_attribute(element: Bytes, name: Bytes) -> bool {
     }
     if word_is(element, "code") {
         return word_is(name, "class")
+    }
+    if word_is(element, "th") || word_is(element, "td") {
+        return word_is(name, "style")
+    }
+    if word_is(element, "input") {
+        return word_is(name, "disabled") || word_is(name, "type") || word_is(name, "checked")
+    }
+    if word_is(element, "sup") {
+        return word_is(name, "class")
+    }
+    if word_is(element, "div") {
+        return word_is(name, "class") || word_is(name, "id")
     }
     word_is(element, "ol") && word_is(name, "start")
 }
@@ -943,7 +965,7 @@ fn adversarial_tree(image: bool, address: String) -> markdown.Tree {
         mut nodes,
         leaf(HtmlInline(markdown.Slice(start: a + 1, end: string.byte_len(text))), 0, 0),
     )
-    markdown.Tree(nodes: take nodes, text: take text)
+    markdown.Tree(dialect: CommonMark, nodes: take nodes, text: take text)
 }
 
 // Every C0 control and space, before a host and between its slashes, in a link and an
@@ -977,12 +999,13 @@ fn adversarial_trees_are_safe() -> Result[(), String] {
 
 fn safety_law(source: String) -> Result[(), String] {
     safe_in(source, CommonMark)?
-    safe_in(source, Wiki)
+    safe_in(source, Wiki)?
+    safe_in(source, Gfm)
 }
 
 const CORPUS: u64 = 60
 
-const PIECES: u64 = 74
+const PIECES: u64 = 79
 
 // Markdown that tries to reach the output as markup, script or a script URL.
 fn corpus(k: u64) -> String {
@@ -1127,6 +1150,11 @@ fn piece(k: u64) -> String {
         70 => "\r",
         71 => "](",
         72 => "![",
+        73 => "[^",
+        74 => "[^x\"><b>]: ",
+        75 => "[^x\"><b>]",
+        76 => "\n|-|\n",
+        77 => "~~",
         _ => "😀",
     }
 }
@@ -1209,7 +1237,7 @@ fn refusal(
 ) {
     let mut out: Bytes = list.new()
     list.append(mut out, b"seed<")
-    let tree = markdown.Tree(nodes: take nodes, text: "ab")
+    let tree = markdown.Tree(dialect: CommonMark, nodes: take nodes, text: "ab")
     let ok = match markdown.render(mut out, tree, Omit) {
         Ok(_) => false,
         Error(e) => e == want && out == b"seed<",
@@ -1223,6 +1251,12 @@ fn refusal(
 fn exact_output() -> Result[(), ()] {
     let mut bad = string.new()
     renders_to(mut bad, "<script>alert(1)</script>\n", Omit, "")
+    renders_to(
+        mut bad,
+        "- \n  \n       - d\n",
+        Omit,
+        "<ul>\n<li></li>\n</ul>\n<pre><code>   - d\n</code></pre>\n",
+    )
     renders_to(mut bad, "a <b onclick=\"x\">c</b> d\n", Omit, "<p>a c d</p>\n")
     renders_to(
         mut bad,
@@ -1346,215 +1380,68 @@ fn l10_byte_order_mark_spans() -> Result[(), ()] {
     holds(mark_spans(), "a span after a byte order mark is not its source range")
 }
 
+/// L11. Under `Gfm`, documents that cover each construct where the parser follows
+/// pulldown-cmark render to the HTML of pulldown-cmark 0.13.0, from trees with valid spans.
 @test
-fn l11_gfm_strikethrough() -> Result[(), ()] {
-    let budget = test_budget()
-    let Ok(gfm) = markdown.parse("~~strike~~", Gfm, budget) else {
-        fail("GFM strikethrough did not parse")
-    }
-    let stream = markdown.events(gfm)
-    let mut saw_strike = false
-    for event in stream {
-        match event {
-            Start(Strikethrough) => {
-                saw_strike = true
-            },
-            Start(
-                Document
-                    | Paragraph
-                    | Heading(_, _)
-                    | BlockQuote
-                    | ListBlock(_, _, _)
-                    | Item(_)
-                    | Table
-                    | TableHead
-                    | TableRow
-                    | TableCell(_)
-                    | TableHeaderCell(_)
-                    | FootnoteDefinition(_)
-                    | FootnoteReference(_)
-                    | TaskListMarker(_)
-                    | CodeBlock(_, _)
-                    | HtmlBlock(_)
-                    | ThematicBreak
-                    | SoftBreak
-                    | HardBreak
-                    | Code(_)
-                    | HtmlInline(_)
-                    | Emphasis
-                    | Strong
-                    | Link(_, _)
-                    | Image(_, _)
-                    | Wikilink(_, _)
-                    | Text(_),
-            )
-                | End(
-                    Document
-                        | Paragraph
-                        | Heading(_, _)
-                        | BlockQuote
-                        | ListBlock(_, _, _)
-                        | Item(_)
-                        | Table
-                        | TableHead
-                        | TableRow
-                        | TableCell(_)
-                        | TableHeaderCell(_)
-                        | FootnoteDefinition(_)
-                        | FootnoteReference(_)
-                        | TaskListMarker(_)
-                        | CodeBlock(_, _)
-                        | HtmlBlock(_)
-                        | ThematicBreak
-                        | SoftBreak
-                        | HardBreak
-                        | Code(_)
-                        | HtmlInline(_)
-                        | Emphasis
-                        | Strong
-                        | Strikethrough
-                        | Link(_, _)
-                        | Image(_, _)
-                        | Wikilink(_, _)
-                        | Text(_),
-                )
-                | Text(_)
-                | Code(_)
-                | Html(_)
-                | SoftBreak
-                | HardBreak
-                | Rule
-                | TaskListMarker(_)
-                | FootnoteReference(_)
-                | FootnoteDefinition(_) => {},
+fn l11_pulldown_cmark_examples() -> Result[(), ()] {
+    let mut position = 0u64
+    while let Some((row, next)) = string.next_line(PULLDOWN_CMARK_EXAMPLES, position) {
+        position = next
+        let pair = result.unwrap(std.json.decode(row, example_pair))
+        if !renders(pair[0], Gfm, pair[1]) {
+            fail("a GFM example does not render to its pulldown-cmark HTML: \(pair[0])")
         }
-    }
-    if !saw_strike {
-        fail("event stream omitted GFM strikethrough")
-    }
-    let Ok(gfm_for_html) = markdown.parse("~~strike~~", Gfm, budget) else {
-        fail("GFM strikethrough did not parse for HTML")
-    }
-    let mut out: Bytes = list.new()
-    if let Error(_) = markdown.render(mut out, gfm_for_html, Trusted) {
-        fail("GFM strikethrough did not render")
-    }
-    if out != string.as_bytes("<p><del>strike</del></p>\n") {
-        fail("GFM strikethrough output mismatch")
-    }
-    let Ok(single) = markdown.parse("~literal~", Gfm, budget) else {
-        fail("single tilde parse failed")
-    }
-    list.clear(mut out)
-    if let Error(_) = markdown.render(mut out, single, Trusted) {
-        fail("single tilde render failed")
-    }
-    if out != string.as_bytes("<p>~literal~</p>\n") {
-        fail("single tildes were treated as strikethrough")
-    }
-    let Ok(commonmark) = markdown.parse("~~strike~~", CommonMark, budget) else {
-        fail("CommonMark parse failed")
-    }
-    list.clear(mut out)
-    if let Error(_) = markdown.render(mut out, commonmark, Trusted) {
-        fail("CommonMark render failed")
-    }
-    if out != string.as_bytes("<p>~~strike~~</p>\n") {
-        fail("CommonMark changed while adding GFM strikethrough")
     }
     Ok(())
 }
 
+/// L12. The event stream opens and closes every container around its leaves in source order.
 @test
-fn l12_gfm_task_list_markers() -> Result[(), ()] {
-    let budget = test_budget()
-    let Ok(tree) = markdown.parse("- [ ] todo\n- [x] done\n- [X] upper\n", Gfm, budget) else {
-        fail("GFM task list did not parse")
-    }
-    let stream = markdown.events(tree)
-    let mut markers = 0u64
-    let mut checked = 0u64
-    for event in stream {
-        match event {
-            TaskListMarker(value) => {
-                markers += 1
-                if value {
-                    checked += 1
-                }
-            },
-            Start(_)
-                | End(_)
-                | Text(_)
-                | Code(_)
-                | Html(_)
-                | SoftBreak
-                | HardBreak
-                | Rule
-                | TaskListMarker(_)
-                | FootnoteReference(_)
-                | FootnoteDefinition(_) => {},
-        }
-    }
-    if markers != 3 || checked != 2 {
-        fail("task list marker events differ")
-    }
-    let Ok(rendered) = markdown.parse("- [ ] todo\n- [x] done\n", Gfm, budget) else {
-        fail("GFM task list did not parse for HTML")
-    }
-    let mut out: Bytes = list.new()
-    if let Error(_) = markdown.render(mut out, rendered, Trusted) {
-        fail("GFM task list did not render")
-    }
-    if out
-        != string.as_bytes(
-            "<ul>\n<li><input disabled=\"\" type=\"checkbox\"/> todo</li>\n<li><input disabled=\"\" type=\"checkbox\" checked=\"\"/> done</li>\n</ul>\n",
-        ) {
-        fail("task list HTML differs")
-    }
-    Ok(())
+fn l12_event_order() -> Result[(), ()] {
+    let tree = result.unwrap(markdown.parse("- [x] a\n\n---\n", Gfm, test_budget()))
+    let expected: List[
+        markdown.Event,
+    ] = [
+        Start(Document),
+        Start(ListBlock(false, 0, true)),
+        Start(Item(true)),
+        Start(Paragraph),
+        TaskListMarker(true),
+        Text(markdown.Slice(start: 0, end: 1)),
+        End(Paragraph),
+        End(Item(true)),
+        End(ListBlock(false, 0, true)),
+        Rule,
+        End(Document),
+    ]
+    holds(markdown.events(tree) == expected, "the event stream differs from the document")
 }
 
+/// L13. Repeated GFM delimiters parse within a work budget linear in the source, or refuse
+/// with `Nesting`.
 @test
-fn l13_gfm_table() -> Result[(), ()] {
-    let Ok(tree) = markdown.parse("| a | b |\n| :- | -: |\n| 1 | 2 |\n", Gfm, test_budget()) else {
-        fail("GFM table did not parse")
-    }
-    let mut out: Bytes = list.new()
-    if let Error(_) = markdown.render(mut out, tree, Trusted) {
-        fail("GFM table did not render")
-    }
-    if out
-        != string.as_bytes(
-            "<table><thead><tr><th style=\"text-align: left;\">a</th><th style=\"text-align: right;\">b</th></tr></thead><tbody>\n<tr><td style=\"text-align: left;\">1</td><td style=\"text-align: right;\">2</td></tr>\n</tbody></table>\n",
-        ) {
-        let Ok(actual) = string.from_utf8(take out) else {
-            fail("GFM table output was not UTF-8")
+fn l13_gfm_work_is_linear() -> Result[(), ()] {
+    for unit in [
+        "~a ",
+        "~~a~ ",
+        "a~~",
+        "[^a]",
+        "[^a]: ",
+        "[^a]: b\n",
+        "- [^a]: b\n\n",
+        "- [x] ",
+        "|a\n|-\n",
+        "\\|",
+    ] {
+        let mut source = string.new()
+        string.push_repeat(mut source, unit, 20000)
+        string.push(mut source, "\n\n[^a]: b\n")
+        let n = string.byte_len(source)
+        let budget = markdown.ParseBudget(source_bytes: n, work_items: 64 * n, nesting: 128)
+        match markdown.parse(source, Gfm, budget) {
+            Ok(_) | Error(Nesting) => {},
+            Error(WorkItems | SourceBytes) => fail("not linear in repeated `\(unit)`"),
         }
-        let mut report = string.from("GFM table output differed: ")
-        string.push(mut report, take actual)
-        fail(take report)
-    }
-    Ok(())
-}
-
-@test
-fn l14_gfm_inline_table_and_footnotes() -> Result[(), ()] {
-    let source =
-        "| head | cell |\n| --- | --- |\n| [x](u) **bold** ~~del~~ `code` &amp; | escaped \\| <em>html</em> |\n\nA[^note].\n\n[^note]: foot *text*.\n"
-    let Ok(tree) = markdown.parse(source, Gfm, test_budget()) else {
-        fail("GFM inline table and footnote source did not parse")
-    }
-    let mut out: Bytes = list.new()
-    if let Error(_) = markdown.render(mut out, tree, Trusted) {
-        fail("GFM inline table and footnote source did not render")
-    }
-    let expected =
-        "<table><thead><tr><th>head</th><th>cell</th></tr></thead><tbody>\n<tr><td><a href=\"u\">x</a> <strong>bold</strong> <del>del</del> <code>code</code> &amp;</td><td>escaped | <em>html</em></td></tr>\n</tbody></table>\n<p>A<sup class=\"footnote-reference\"><a href=\"#note\">1</a></sup>.</p>\n<div class=\"footnote-definition\" id=\"note\"><sup class=\"footnote-definition-label\">1</sup>\n<p>foot <em>text</em>.</p>\n</div>\n"
-    if out != string.as_bytes(expected) {
-        let Ok(actual) = string.from_utf8(take out) else {
-            fail("GFM inline table and footnote output was not UTF-8")
-        }
-        fail("GFM inline table and footnote output differed: \(actual)")
     }
     Ok(())
 }
@@ -1568,7 +1455,7 @@ fn l4_limits_refuse() -> Result[(), ()] {
 /// L5. Under `Omit`, a browser's tokenizer finds in the output only the renderer's own
 /// elements and attributes and no `href` or `src` with a scheme outside http, https, mailto
 /// and tel, over an injection corpus, the spec examples and seeded random documents, in
-/// both dialects.
+/// every dialect.
 @test
 fn l5_omit_output_is_safe() -> Result[(), ()] {
     omit_output_is_safe()
@@ -1580,6 +1467,12 @@ fn l5_omit_output_is_safe() -> Result[(), ()] {
 fn l6_exact_output() -> Result[(), ()] {
     exact_output()
 }
+
+// The HTML is the output of pulldown-cmark 0.13.0
+// (f17d98ae9e7ef9c3be601fcb1c9fbd536d3cb873) with tables, footnotes, strikethrough and task
+// lists, from bench/parity/peer.rs.
+const PULLDOWN_CMARK_EXAMPLES: String =
+    "[\"~~two~~ ~one~ ~~~three~~~\\n\",\"<p><del>two</del> <del>one</del> ~~~three~~~</p>\\n\"]\n[\"~~a~ b~~ a~~b~~c\\n\",\"<p>~~a~ b~~ a<del>b</del>c</p>\\n\"]\n[\"- [ ] todo\\n- [x] done\\n- [X] upper\\n- [x]\\n- [x]y\\n\",\"<ul>\\n<li><input disabled=\\\"\\\" type=\\\"checkbox\\\"/>\\ntodo</li>\\n<li><input disabled=\\\"\\\" type=\\\"checkbox\\\" checked=\\\"\\\"/>\\ndone</li>\\n<li><input disabled=\\\"\\\" type=\\\"checkbox\\\" checked=\\\"\\\"/>\\nupper</li>\\n<li><input disabled=\\\"\\\" type=\\\"checkbox\\\" checked=\\\"\\\"/>\\n</li>\\n<li>[x]y</li>\\n</ul>\\n\"]\n[\"1. [ ] a\\n\\n   [x] b\\n2. > [x] c\\n\",\"<ol>\\n<li>\\n<p><input disabled=\\\"\\\" type=\\\"checkbox\\\"/>\\na</p>\\n<p>[x] b</p>\\n</li>\\n<li>\\n<blockquote>\\n<p>[x] c</p>\\n</blockquote>\\n</li>\\n</ol>\\n\"]\n[\"- [x] # h\\n- # [x] h\\n\",\"<ul>\\n<li><input disabled=\\\"\\\" type=\\\"checkbox\\\" checked=\\\"\\\"/>\\n# h</li>\\n<li>\\n<h1>[x] h</h1>\\n</li>\\n</ul>\\n\"]\n[\"| a | b |\\n| :- | -: |\\n| 1 |\\n| 1 | 2 | 3 |\\n\",\"<table><thead><tr><th style=\\\"text-align: left\\\">a</th><th style=\\\"text-align: right\\\">b</th></tr></thead><tbody>\\n<tr><td style=\\\"text-align: left\\\">1</td><td style=\\\"text-align: right\\\"></td></tr>\\n<tr><td style=\\\"text-align: left\\\">1</td><td style=\\\"text-align: right\\\">2</td></tr>\\n</tbody></table>\\n\"]\n[\"a|b\\n:-:|---\\n1|2\\nno pipe\\n\\nafter\\n\",\"<table><thead><tr><th style=\\\"text-align: center\\\">a</th><th>b</th></tr></thead><tbody>\\n<tr><td style=\\\"text-align: center\\\">1</td><td>2</td></tr>\\n<tr><td style=\\\"text-align: center\\\">no pipe</td><td></td></tr>\\n</tbody></table>\\n<p>after</p>\\n\"]\n[\"| a | b |\\n| --- |\\n| 1 | 2 |\\n\",\"<p>| a | b |\\n| --- |\\n| 1 | 2 |</p>\\n\"]\n[\"text\\n| a |\\n| - |\\n| 1 |\\n> q\\n\",\"<p>text</p>\\n<table><thead><tr><th>a</th></tr></thead><tbody>\\n<tr><td>1</td></tr>\\n</tbody></table>\\n<blockquote>\\n<p>q</p>\\n</blockquote>\\n\"]\n[\"| a \\\\| b | `c \\\\| d` | <i title=\\\"\\\\|\\\">e</i> |\\n|-|-|-|\\n| \\\\\\\\| x | y |\\n\",\"<table><thead><tr><th>a | b</th><th><code>c | d</code></th><th><i title=\\\"\\\\|\\\">e</i></th></tr></thead><tbody>\\n<tr><td>| x</td><td>y</td><td></td></tr>\\n</tbody></table>\\n\"]\n[\"| head | cell |\\n| --- | --- |\\n| [x](u) **bold** ~~del~~ `code` &amp; | <em>html</em> [^n] |\\n\\n[^n]: foot *text*.\\n\",\"<table><thead><tr><th>head</th><th>cell</th></tr></thead><tbody>\\n<tr><td><a href=\\\"u\\\">x</a> <strong>bold</strong> <del>del</del> <code>code</code> &amp;</td><td><em>html</em> <sup class=\\\"footnote-reference\\\"><a href=\\\"#n\\\">1</a></sup></td></tr>\\n</tbody></table>\\n<div class=\\\"footnote-definition\\\" id=\\\"n\\\"><sup class=\\\"footnote-definition-label\\\">1</sup>\\n<p>foot <em>text</em>.</p>\\n</div>\\n\"]\n[\"> - | a |\\n>   | - |\\n>   | 1 |\\n> \\n> end\\n\",\"<blockquote>\\n<ul>\\n<li><table><thead><tr><th>a</th></tr></thead><tbody>\\n<tr><td>1</td></tr>\\n</tbody></table>\\n</li>\\n</ul>\\n<p>end</p>\\n</blockquote>\\n\"]\n[\"B[^b] a[^a] b[^b] ![^a] [^none]\\n\\n[^a]: one\\n[^b]: two\\n\",\"<p>B<sup class=\\\"footnote-reference\\\"><a href=\\\"#b\\\">1</a></sup> a<sup class=\\\"footnote-reference\\\"><a href=\\\"#a\\\">2</a></sup> b<sup class=\\\"footnote-reference\\\"><a href=\\\"#b\\\">1</a></sup> !<sup class=\\\"footnote-reference\\\"><a href=\\\"#a\\\">2</a></sup> [^none]</p>\\n<div class=\\\"footnote-definition\\\" id=\\\"a\\\"><sup class=\\\"footnote-definition-label\\\">2</sup>\\n<p>one</p>\\n</div>\\n<div class=\\\"footnote-definition\\\" id=\\\"b\\\"><sup class=\\\"footnote-definition-label\\\">1</sup>\\n<p>two</p>\\n</div>\\n\"]\n[\"x[^n]\\n\\n[^n]: first\\nlazy\\n\\n    second\\n\\n    - item\\n\\n      ```\\n      code\\n      ```\\n\\nout\\n\",\"<p>x<sup class=\\\"footnote-reference\\\"><a href=\\\"#n\\\">1</a></sup></p>\\n<div class=\\\"footnote-definition\\\" id=\\\"n\\\"><sup class=\\\"footnote-definition-label\\\">1</sup>\\n<p>first\\nlazy</p>\\n<p>second</p>\\n<ul>\\n<li>\\n<p>item</p>\\n<pre><code>code\\n</code></pre>\\n</li>\\n</ul>\\n</div>\\n<p>out</p>\\n\"]\n[\"> - [^q]: in a list\\n>\\n>       code\\n\\n[^q]\\n\",\"<blockquote>\\n<ul>\\n<li>\\n<div class=\\\"footnote-definition\\\" id=\\\"q\\\"><sup class=\\\"footnote-definition-label\\\">1</sup>\\n<p>in a list</p>\\n<p>code</p>\\n</div>\\n</li>\\n</ul>\\n</blockquote>\\n<p><sup class=\\\"footnote-reference\\\"><a href=\\\"#q\\\">1</a></sup></p>\\n\"]\n[\"[^A b]\\n\\n[^a]: [^b]: nested\\n\\n[^a] [^b]\\n\",\"<p>[^A b]</p>\\n<div class=\\\"footnote-definition\\\" id=\\\"a\\\"><sup class=\\\"footnote-definition-label\\\">1</sup></div>\\n<div class=\\\"footnote-definition\\\" id=\\\"b\\\"><sup class=\\\"footnote-definition-label\\\">2</sup>\\n<p>nested</p>\\n</div>\\n<p><sup class=\\\"footnote-reference\\\"><a href=\\\"#a\\\">1</a></sup> <sup class=\\\"footnote-reference\\\"><a href=\\\"#b\\\">2</a></sup></p>\\n\"]\n[\"[^\\\"<&]\\n\\n[^\\\"<&]: x\\n\",\"<p><sup class=\\\"footnote-reference\\\"><a href=\\\"#&quot;&lt;&amp;\\\">1</a></sup></p>\\n<div class=\\\"footnote-definition\\\" id=\\\"&quot;&lt;&amp;\\\"><sup class=\\\"footnote-definition-label\\\">1</sup>\\n<p>x</p>\\n</div>\\n\"]\n[\"<https://a.b/?x=1&amp;y=\\\"'> [l](</a b?q=\\\"'&amp;%20ä> \\\"t\\\\\\\"<&\\\")\\n\",\"<p><a href=\\\"https://a.b/?x=1&amp;amp;y=%22&#x27;\\\">https://a.b/?x=1&amp;amp;y=\\\"'</a> <a href=\\\"/a%20b?q=%22&#x27;&amp;%20%C3%A4\\\" title=\\\"t&quot;&lt;&amp;\\\">l</a></p>\\n\"]\n[\"\\\"q\\\" 'a' &quot; &copy; &lt; ![a *b* \\\"c\\\"](i.png 't')\\n\",\"<p>\\\"q\\\" 'a' \\\" © &lt; <img src=\\\"i.png\\\" alt=\\\"a b &quot;c&quot;\\\" title=\\\"t\\\" /></p>\\n\"]\n[\"``` a&amp;b \\\"c\\nx < \\\"y\\\" & 'z'\\n```\\n\",\"<pre><code class=\\\"language-a&amp;b\\\">x &lt; \\\"y\\\" &amp; 'z'\\n</code></pre>\\n\"]\n[\"a \\t \\nb  \\nc\\\\\\nd\\t\",\"<p>a<br />\\nb<br />\\nc<br />\\nd</p>\\n\"]\n[\"```\\na\",\"<pre><code>a</code></pre>\\n\"]\n[\"<div>\\nx\",\"<div>\\nx\"]\n[\"- a\\n\\n  <!-- c\",\"<ul>\\n<li>\\n<p>a</p>\\n<!-- c</li>\\n</ul>\\n\"]\n[\"![a ![b](c) `d` <i>\\ne](f)\\n\",\"<p><img src=\\\"f\\\" alt=\\\"a b d &lt;i&gt; e\\\" /></p>\\n\"]\n[\"[[page]] [[page|label]]\\n\",\"<p>[[page]] [[page|label]]</p>\\n\"]\n"
 
 // Generated from commonmark/commonmark-spec 0.31.2 spec.json.
 // Copyright (C) 2014–16 John MacFarlane, CC-BY-SA 4.0. See NOTICES.md.

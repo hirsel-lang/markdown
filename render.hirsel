@@ -1,5 +1,6 @@
 // HTML rendering of a parsed tree, after the CommonMark 0.31.2 reference renderer
-// (commonmark.js lib/render/html.js; each rule below names its spec section).
+// (commonmark.js lib/render/html.js; each rule below names its spec section). Where `gfm`
+// is set, the bytes follow the HTML writer of pulldown-cmark 0.13.0 (pulldown-cmark/src/html.rs).
 /// What the renderer does with raw HTML and with link and image destinations.
 /// `Omit`: for Markdown you did not write. Raw HTML blocks and inline tags render as nothing,
 /// and a destination that is not relative, `http`, `https`, `mailto` or `tel` renders as an
@@ -24,18 +25,45 @@ fn push_entity(mut out: Bytes, c: u8) {
         list.append(mut out, string.as_bytes("&lt;"))
     } else if c == b'>' {
         list.append(mut out, string.as_bytes("&gt;"))
-    } else {
+    } else if c == b'"' {
         list.append(mut out, string.as_bytes("&quot;"))
+    } else {
+        list.append(mut out, string.as_bytes("&#39;"))
     }
 }
 
-fn push_escaped(mut out: Bytes, raw: Bytes) {
+// Text and code. The GFM writer leaves `"` as it is there.
+fn push_escaped(mut out: Bytes, raw: Bytes, gfm: bool) {
     let n = list.len(raw)
+    let quote = if gfm {
+        b'&'
+    } else {
+        b'"'
+    }
     let mut from = 0u64
-    while let Some(at) = list.find_byte4(raw, from, n, b'&', b'<', b'>', b'"') {
+    while let Some(at) = list.find_byte4(raw, from, n, b'&', b'<', b'>', quote) {
         list.append(mut out, list.slice(raw, from, at))
         push_entity(mut out, raw[at])
         from = at + 1
+    }
+    list.append(mut out, list.slice(raw, from, n))
+}
+
+// An attribute value. The GFM writer also writes `'` as a reference.
+fn push_attribute(mut out: Bytes, raw: Bytes, gfm: bool) {
+    if !gfm {
+        push_escaped(mut out, raw, false)
+        return
+    }
+    let n = list.len(raw)
+    let mut from = 0u64
+    for at in 0u64 .. n {
+        let c = raw[at]
+        if c == b'&' || c == b'<' || c == b'>' || c == b'"' || c == b'\'' {
+            list.append(mut out, list.slice(raw, from, at))
+            push_entity(mut out, c)
+            from = at + 1
+        }
     }
     list.append(mut out, list.slice(raw, from, n))
 }
@@ -59,6 +87,8 @@ fn checked(text: Bytes, kind: Kind) -> Result[(), RenderError] {
         Code(s) => in_text(text, s),
         HtmlInline(s) => in_text(text, s),
         HtmlBlock(s) => in_text(text, s),
+        FootnoteDefinition(s) => in_text(text, s),
+        FootnoteReference(s) => in_text(text, s),
         CodeBlock(s, info) => {
             in_text(text, s)?
             in_text(text, info)
@@ -82,8 +112,6 @@ fn checked(text: Bytes, kind: Kind) -> Result[(), RenderError] {
             | TableRow
             | TableCell(_)
             | TableHeaderCell(_)
-            | FootnoteDefinition(_)
-            | FootnoteReference(_)
             | TaskListMarker(_)
             | ThematicBreak
             | SoftBreak
@@ -95,66 +123,35 @@ fn checked(text: Bytes, kind: Kind) -> Result[(), RenderError] {
     }
 }
 
-fn same_part(text: Bytes, left: Slice, right: Slice) -> bool {
-    let a = part(text, left)
-    let b = part(text, right)
-    list.len(a) == list.len(b) && a == b
+// What a render keeps between nodes.
+type Page {
+    // Where this render's output starts, which counts as the start of a line.
+    base: u64,
+    policy: RawHtml,
+    // The tree is from the `Gfm` dialect, whose writer follows pulldown-cmark's.
+    gfm: bool,
+    // Footnote numbers by label, in the order of first use or definition.
+    numbers: Map[String, u64],
 }
 
-// pulldown-cmark numbers a footnote by the order of its first reference. Definitions
-// without a reference use their definition order as a stable fallback.
-fn footnote_number(nodes: List[Node], text: Bytes, label: Slice) -> u64 {
-    let mut next = 1u64
-    let mut id = 0u64
-    while id < list.len(nodes) {
-        match nodes[id].kind {
-            FootnoteReference(other) => {
-                if same_part(text, other, label) {
-                    return next
-                }
-                let mut prior = false
-                for k in 0u64 .. id {
-                    if let FootnoteReference(seen) = nodes[k].kind {
-                        if same_part(text, seen, other) {
-                            prior = true
-                        }
-                    }
-                }
-                if !prior {
-                    next += 1
-                }
-            },
-            Document
-                | Paragraph
-                | Heading(_, _)
-                | BlockQuote
-                | ListBlock(_, _, _)
-                | Item(_)
-                | Table
-                | TableHead
-                | TableRow
-                | TableCell(_)
-                | TableHeaderCell(_)
-                | FootnoteDefinition(_)
-                | TaskListMarker(_)
-                | CodeBlock(_, _)
-                | HtmlBlock(_)
-                | ThematicBreak
-                | Text(_)
-                | SoftBreak
-                | HardBreak
-                | Code(_)
-                | HtmlInline(_)
-                | Emphasis
-                | Strong
-                | Strikethrough
-                | Link(_, _)
-                | Image(_, _)
-                | Wikilink(_, _) => {},
-        }
-        id += 1
+fn push_footnote_number(mut out: Bytes, mut page: Page, label: Bytes) {
+    let mut raw: Bytes = list.new()
+    list.append(mut raw, label)
+    let name = match string.from_utf8(take raw) {
+        Ok(name) => take name,
+        Error(_) => return,
     }
-    next
+    let known = match map.get(page.numbers, name) {
+        Some(number) => number,
+        None => 0,
+    }
+    if known != 0 {
+        push_decimal(mut out, known)
+        return
+    }
+    let next = map.len(page.numbers) + 1
+    map.insert(mut page.numbers, take name, next)
+    push_decimal(mut out, next)
 }
 
 fn push_decimal(mut out: Bytes, n: u64) {
@@ -164,8 +161,7 @@ fn push_decimal(mut out: Bytes, n: u64) {
     let _ = bytebuf.append_inline(mut out, digits, start, 64)
 }
 
-// The reference renderer's `cr`: a block starts on its own line. `base` is where this
-// render's output starts, which counts as the start of a line.
+// The reference renderer's `cr`: a block starts on its own line.
 fn fresh_line(mut out: Bytes, base: u64) {
     let n = list.len(out)
     if n != base && out[n - 1] != b'\n' {
@@ -240,17 +236,36 @@ fn safe_destination(raw: Bytes) -> bool {
     true
 }
 
-fn push_destination(mut out: Bytes, raw: Bytes, policy: RawHtml) {
-    if policy == Trusted || safe_destination(raw) {
-        push_escaped(mut out, raw)
+fn push_destination(mut out: Bytes, raw: Bytes, page: Page) {
+    if page.policy == Omit && !safe_destination(raw) {
+        return
     }
+    if !page.gfm {
+        push_escaped(mut out, raw, false)
+        return
+    }
+    let n = list.len(raw)
+    let mut from = 0u64
+    for at in 0u64 .. n {
+        let c = raw[at]
+        if c == b'\'' {
+            list.append(mut out, list.slice(raw, from, at))
+            list.append(mut out, string.as_bytes("&#x27;"))
+            from = at + 1
+        } else if c == b'&' || c == b'<' || c == b'>' || c == b'"' {
+            list.append(mut out, list.slice(raw, from, at))
+            push_entity(mut out, c)
+            from = at + 1
+        }
+    }
+    list.append(mut out, list.slice(raw, from, n))
 }
 
 // Spec 6.3: a title is the link's `title` attribute, and an empty one writes no attribute.
-fn push_title(mut out: Bytes, title: Bytes) {
+fn push_title(mut out: Bytes, title: Bytes, gfm: bool) {
     if list.len(title) != 0 {
         list.append(mut out, string.as_bytes(" title=\""))
-        push_escaped(mut out, title)
+        push_attribute(mut out, title, gfm)
         list.push(mut out, b'"')
     }
 }
@@ -258,17 +273,22 @@ fn push_title(mut out: Bytes, title: Bytes) {
 // Spec 6.4: an image's `alt` is the plain string content of its description. Text and code
 // are written escaped and a line break as a space, as cmark does. Raw HTML is escaped text under
 // `Trusted` (cmark's rule) and nothing under `Omit`.
-fn push_alt(mut out: Bytes, text: Bytes, kind: Kind, policy: RawHtml) {
+fn push_alt(mut out: Bytes, mut page: Page, text: Bytes, kind: Kind) {
     match kind {
-        Text(s) => push_escaped(mut out, part(text, s)),
-        Code(s) => push_escaped(mut out, part(text, s)),
+        Text(s) => push_attribute(mut out, part(text, s), page.gfm),
+        Code(s) => push_attribute(mut out, part(text, s), page.gfm),
         HtmlInline(s) => {
-            if policy == Trusted {
-                push_escaped(mut out, part(text, s))
+            if page.policy == Trusted {
+                push_attribute(mut out, part(text, s), page.gfm)
             }
         },
         SoftBreak => list.push(mut out, b' '),
         HardBreak => list.push(mut out, b' '),
+        FootnoteReference(label) => {
+            list.push(mut out, b'[')
+            push_footnote_number(mut out, mut page, part(text, label))
+            list.push(mut out, b']')
+        },
         Document
             | Paragraph
             | Heading(_, _)
@@ -281,7 +301,6 @@ fn push_alt(mut out: Bytes, text: Bytes, kind: Kind, policy: RawHtml) {
             | TableCell(_)
             | TableHeaderCell(_)
             | FootnoteDefinition(_)
-            | FootnoteReference(_)
             | TaskListMarker(_)
             | CodeBlock(_, _)
             | HtmlBlock(_)
@@ -299,35 +318,38 @@ fn push_alt(mut out: Bytes, text: Bytes, kind: Kind, policy: RawHtml) {
 // children are its `alt`.
 fn open_node(
     mut out: Bytes,
-    base: u64,
+    mut page: Page,
     text: Bytes,
     kind: Kind,
     tight: bool,
-    policy: RawHtml,
-    nodes: List[Node],
 ) -> Result[bool, RenderError] {
+    let base = page.base
     match kind {
         Document => {},
         // Spec 6.9: text is written escaped.
-        Text(s) => push_escaped(mut out, part(text, s)),
+        Text(s) => push_escaped(mut out, part(text, s), page.gfm),
         // Spec 6.6: raw HTML is written as it is in the source.
         HtmlInline(s) => {
-            if policy == Trusted {
+            if page.policy == Trusted {
                 list.append(mut out, part(text, s))
             }
         },
         // Spec 4.6: an HTML block is written as it is in the source, on its own lines.
         HtmlBlock(s) => {
-            if policy == Trusted {
-                fresh_line(mut out, base)
-                list.append(mut out, part(text, s))
-                fresh_line(mut out, base)
+            if page.policy == Trusted {
+                if page.gfm {
+                    list.append(mut out, part(text, s))
+                } else {
+                    fresh_line(mut out, base)
+                    list.append(mut out, part(text, s))
+                    fresh_line(mut out, base)
+                }
             }
         },
         // Spec 6.1.
         Code(s) => {
             list.append(mut out, string.as_bytes("<code>"))
-            push_escaped(mut out, part(text, s))
+            push_escaped(mut out, part(text, s), page.gfm)
             list.append(mut out, string.as_bytes("</code>"))
         },
         // Spec 6.8: a soft break may be a line ending, and the reference renderer writes one.
@@ -377,43 +399,47 @@ fn open_node(
             }
         },
         // Spec 5.2.
-        Item(task) => {
+        Item(_) => {
+            if page.gfm {
+                fresh_line(mut out, base)
+            }
             list.append(mut out, string.as_bytes("<li>"))
         },
         TaskListMarker(checked) => {
             if checked {
                 list.append(
                     mut out,
-                    string.as_bytes("<input disabled=\"\" type=\"checkbox\" checked=\"\"/> "),
+                    string.as_bytes("<input disabled=\"\" type=\"checkbox\" checked=\"\"/>\n"),
                 )
             } else {
-                list.append(mut out, string.as_bytes("<input disabled=\"\" type=\"checkbox\"/> "))
+                list.append(mut out, string.as_bytes("<input disabled=\"\" type=\"checkbox\"/>\n"))
             }
         },
         FootnoteReference(label) => {
             list.append(mut out, string.as_bytes("<sup class=\"footnote-reference\"><a href=\"#"))
-            push_escaped(mut out, part(text, label))
+            push_attribute(mut out, part(text, label), true)
             list.append(mut out, string.as_bytes("\">"))
-            push_decimal(mut out, footnote_number(nodes, text, label))
+            push_footnote_number(mut out, mut page, part(text, label))
             list.append(mut out, string.as_bytes("</a></sup>"))
         },
         FootnoteDefinition(label) => {
+            fresh_line(mut out, base)
             list.append(mut out, string.as_bytes("<div class=\"footnote-definition\" id=\""))
-            push_escaped(mut out, part(text, label))
+            push_attribute(mut out, part(text, label), true)
             list.append(mut out, string.as_bytes("\"><sup class=\"footnote-definition-label\">"))
-            push_decimal(mut out, footnote_number(nodes, text, label))
-            list.append(mut out, string.as_bytes("</sup>\n"))
+            push_footnote_number(mut out, mut page, part(text, label))
+            list.append(mut out, string.as_bytes("</sup>"))
         },
         Table => list.append(mut out, string.as_bytes("<table>")),
-        TableHead => list.append(mut out, string.as_bytes("<thead>")),
+        TableHead => list.append(mut out, string.as_bytes("<thead><tr>")),
         TableRow => list.append(mut out, string.as_bytes("<tr>")),
         TableHeaderCell(alignment) => {
             list.append(mut out, string.as_bytes("<th"))
             match alignment {
                 None => {},
-                Left => list.append(mut out, string.as_bytes(" style=\"text-align: left;\"")),
-                Center => list.append(mut out, string.as_bytes(" style=\"text-align: center;\"")),
-                Right => list.append(mut out, string.as_bytes(" style=\"text-align: right;\"")),
+                Left => list.append(mut out, string.as_bytes(" style=\"text-align: left\"")),
+                Center => list.append(mut out, string.as_bytes(" style=\"text-align: center\"")),
+                Right => list.append(mut out, string.as_bytes(" style=\"text-align: right\"")),
             }
             list.push(mut out, b'>')
         },
@@ -421,9 +447,9 @@ fn open_node(
             list.append(mut out, string.as_bytes("<td"))
             match alignment {
                 None => {},
-                Left => list.append(mut out, string.as_bytes(" style=\"text-align: left;\"")),
-                Center => list.append(mut out, string.as_bytes(" style=\"text-align: center;\"")),
-                Right => list.append(mut out, string.as_bytes(" style=\"text-align: right;\"")),
+                Left => list.append(mut out, string.as_bytes(" style=\"text-align: left\"")),
+                Center => list.append(mut out, string.as_bytes(" style=\"text-align: center\"")),
+                Right => list.append(mut out, string.as_bytes(" style=\"text-align: right\"")),
             }
             list.push(mut out, b'>')
         },
@@ -435,38 +461,37 @@ fn open_node(
             let b = part(text, info)
             let mut end = 0u64
             while end < list.len(b)
-                && b[end] != 9
-                && b[end] != 10
-                && b[end] != 12
-                && b[end] != 13
-                && b[end] != 32 {
+                && b[end] != 32
+                && (page.gfm || b[end] != 9 && b[end] != 10 && b[end] != 12 && b[end] != 13) {
                 end += 1
             }
             if end != 0 {
                 list.append(mut out, string.as_bytes(" class=\""))
                 let prefix = string.as_bytes("language-")
-                if end < list.len(prefix) || list.slice(b, 0, list.len(prefix)) != prefix {
+                if page.gfm
+                    || end < list.len(prefix)
+                    || list.slice(b, 0, list.len(prefix)) != prefix {
                     list.append(mut out, prefix)
                 }
-                push_escaped(mut out, list.slice(b, 0, end))
+                push_attribute(mut out, list.slice(b, 0, end), page.gfm)
                 list.push(mut out, b'"')
             }
             list.push(mut out, b'>')
-            push_escaped(mut out, part(text, s))
+            push_escaped(mut out, part(text, s), page.gfm)
             list.append(mut out, string.as_bytes("</code></pre>\n"))
         },
         // Spec 6.3 and 6.5.
         Link(address, title) => {
             list.append(mut out, string.as_bytes("<a href=\""))
-            push_destination(mut out, part(text, address), policy)
+            push_destination(mut out, part(text, address), page)
             list.push(mut out, b'"')
-            push_title(mut out, part(text, title))
+            push_title(mut out, part(text, title), page.gfm)
             list.push(mut out, b'>')
         },
         // Spec 6.4.
         Image(address, _) => {
             list.append(mut out, string.as_bytes("<img src=\""))
-            push_destination(mut out, part(text, address), policy)
+            push_destination(mut out, part(text, address), page)
             list.append(mut out, string.as_bytes("\" alt=\""))
             return Ok(true)
         },
@@ -481,7 +506,7 @@ fn open_node(
 }
 
 // Writes what follows the node's children.
-fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool, header_row: bool) {
+fn close_node(mut out: Bytes, page: Page, text: Bytes, kind: Kind, tight: bool) {
     match kind {
         Paragraph => {
             if !tight {
@@ -494,11 +519,15 @@ fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool, h
             list.append(mut out, string.as_bytes(">\n"))
         },
         BlockQuote => {
-            fresh_line(mut out, base)
+            if !page.gfm {
+                fresh_line(mut out, page.base)
+            }
             list.append(mut out, string.as_bytes("</blockquote>\n"))
         },
         ListBlock(ordered, _, _) => {
-            fresh_line(mut out, base)
+            if !page.gfm {
+                fresh_line(mut out, page.base)
+            }
             if ordered {
                 list.append(mut out, string.as_bytes("</ol>\n"))
             } else {
@@ -509,19 +538,14 @@ fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool, h
         TaskListMarker(_) | FootnoteReference(_) => {},
         FootnoteDefinition(_) => list.append(mut out, string.as_bytes("</div>\n")),
         Table => list.append(mut out, string.as_bytes("</tbody></table>\n")),
-        TableHead => list.append(mut out, string.as_bytes("</thead><tbody>\n")),
-        TableRow => {
-            list.append(mut out, string.as_bytes("</tr>"))
-            if !header_row {
-                list.push(mut out, b'\n')
-            }
-        },
+        TableHead => list.append(mut out, string.as_bytes("</tr></thead><tbody>\n")),
+        TableRow => list.append(mut out, string.as_bytes("</tr>\n")),
         TableCell(_) => list.append(mut out, string.as_bytes("</td>")),
         TableHeaderCell(_) => list.append(mut out, string.as_bytes("</th>")),
         Link(_, _) => list.append(mut out, string.as_bytes("</a>")),
         Image(_, title) => {
             list.push(mut out, b'"')
-            push_title(mut out, part(text, title))
+            push_title(mut out, part(text, title), page.gfm)
             list.append(mut out, string.as_bytes(" />"))
         },
         Emphasis => list.append(mut out, string.as_bytes("</em>")),
@@ -540,81 +564,7 @@ fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool, h
     }
 }
 
-fn is_header_row(nodes: List[Node], open: List[u64], kind: Kind) -> bool {
-    match kind {
-        TableRow => {
-            if list.len(open) == 0 {
-                false
-            } else {
-                match nodes[open[list.len(open) - 1] / 2].kind {
-                    TableHead => true,
-                    Document
-                        | Paragraph
-                        | Heading(_, _)
-                        | BlockQuote
-                        | ListBlock(_, _, _)
-                        | Item(_)
-                        | Table
-                        | TableRow
-                        | TableCell(_)
-                        | TableHeaderCell(_)
-                        | FootnoteDefinition(_)
-                        | FootnoteReference(_)
-                        | TaskListMarker(_)
-                        | CodeBlock(_, _)
-                        | HtmlBlock(_)
-                        | ThematicBreak
-                        | Text(_)
-                        | SoftBreak
-                        | HardBreak
-                        | Code(_)
-                        | HtmlInline(_)
-                        | Emphasis
-                        | Strong
-                        | Strikethrough
-                        | Link(_, _)
-                        | Image(_, _)
-                        | Wikilink(_, _) => false,
-                }
-            }
-        },
-        Document
-            | Paragraph
-            | Heading(_, _)
-            | BlockQuote
-            | ListBlock(_, _, _)
-            | Item(_)
-            | Table
-            | TableHead
-            | TableCell(_)
-            | TableHeaderCell(_)
-            | FootnoteDefinition(_)
-            | FootnoteReference(_)
-            | TaskListMarker(_)
-            | CodeBlock(_, _)
-            | HtmlBlock(_)
-            | ThematicBreak
-            | Text(_)
-            | SoftBreak
-            | HardBreak
-            | Code(_)
-            | HtmlInline(_)
-            | Emphasis
-            | Strong
-            | Strikethrough
-            | Link(_, _)
-            | Image(_, _)
-            | Wikilink(_, _) => false,
-    }
-}
-
-fn walk(
-    mut out: Bytes,
-    base: u64,
-    nodes: List[Node],
-    text: Bytes,
-    policy: RawHtml,
-) -> Result[(), RenderError] {
+fn walk(mut out: Bytes, mut page: Page, nodes: List[Node], text: Bytes) -> Result[(), RenderError] {
     let n = list.len(nodes)
     if n == 0 {
         return Error(TreeOrder)
@@ -630,8 +580,8 @@ fn walk(
         let node = nodes[id]
         checked(text, node.kind)?
         if image != 0 {
-            push_alt(mut out, text, node.kind, policy)
-        } else if open_node(mut out, base, text, node.kind, tight, policy, nodes)? {
+            push_alt(mut out, mut page, text, node.kind)
+        } else if open_node(mut out, mut page, text, node.kind, tight)? {
             image = id
         }
         let mut child_tight = false
@@ -683,23 +633,9 @@ fn walk(
             tight = child_tight
         } else {
             if image == 0 {
-                close_node(
-                    mut out,
-                    base,
-                    text,
-                    node.kind,
-                    tight,
-                    is_header_row(nodes, open, node.kind),
-                )
+                close_node(mut out, page, text, node.kind, tight)
             } else if image == id {
-                close_node(
-                    mut out,
-                    base,
-                    text,
-                    node.kind,
-                    tight,
-                    is_header_row(nodes, open, node.kind),
-                )
+                close_node(mut out, page, text, node.kind, tight)
                 image = 0
             }
             target = node.next
@@ -710,23 +646,9 @@ fn walk(
                 let parent = frame / 2
                 tight = frame % 2 == 1
                 if image == 0 {
-                    close_node(
-                        mut out,
-                        base,
-                        text,
-                        nodes[parent].kind,
-                        tight,
-                        is_header_row(nodes, open, nodes[parent].kind),
-                    )
+                    close_node(mut out, page, text, nodes[parent].kind, tight)
                 } else if image == parent {
-                    close_node(
-                        mut out,
-                        base,
-                        text,
-                        nodes[parent].kind,
-                        tight,
-                        is_header_row(nodes, open, nodes[parent].kind),
-                    )
+                    close_node(mut out, page, text, nodes[parent].kind, tight)
                     image = 0
                 }
                 target = nodes[parent].next
@@ -750,6 +672,8 @@ fn walk(
 /// attributes `href`, `title`, `src`, `alt`, `class` and `start`, and no `href` or `src`
 /// other than a relative, `http`, `https`, `mailto` or `tel` URL or the empty string. That
 /// holds for any `tree`, not only one `parse` returns.
+/// A tree from the `Gfm` dialect renders as pulldown-cmark's HTML writer does, which adds
+/// tables, task markers, strikethrough and footnotes, and writes `"` in text as it is.
 /// Wikilinks render as their label text.
 /// Returns TreeOrder, HeadingLevel or TextRange when `tree` is not one `parse` returns. A
 /// failure leaves `out` at its entry length.
@@ -759,7 +683,8 @@ pub fn render(mut out: Bytes, tree: Tree, policy: RawHtml) -> Result[(), RenderE
     let base = list.len(out)
     // The HTML is about the text and one tag for each node.
     let _ = list.try_reserve(mut out, string.byte_len(tree.text) + 8 * list.len(tree.nodes))
-    let done = walk(mut out, base, tree.nodes, string.as_bytes(tree.text), policy)
+    let mut page = Page(base, policy, gfm: tree.dialect == Gfm, numbers: map.new())
+    let done = walk(mut out, mut page, tree.nodes, string.as_bytes(tree.text))
     if let Error(_) = done {
         list.truncate(mut out, base)
     }

@@ -35,7 +35,7 @@ fn l8_upstream_regressions() -> Result[(), ()] {
     while let Some((line, next)) = string.next_line(REGRESSIONS, position) {
         position = next
         let row = result.unwrap(std.json.decode(line, example_row))
-        if !renders(row.source, row.html) {
+        if !renders(row.source, CommonMark, row.html) {
             string.push(mut bad, " \(row.name);")
         }
     }
@@ -78,7 +78,7 @@ fn l9_html_entities() -> Result[(), ()] {
         position = next
         let (name, scalars) = option.unwrap(string.split_once(line, " "))
         let decoded = result.unwrap(string.from_utf8(scalars_html(string.from(scalars))))
-        if !renders("&\(name);.&\(name).", "<p>\(decoded).&amp;\(name).</p>\n") {
+        if !renders("&\(name);.&\(name).", CommonMark, "<p>\(decoded).&amp;\(name).</p>\n") {
             string.push(mut bad, " \(name)")
         }
     }

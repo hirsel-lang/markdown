@@ -34,4 +34,7 @@ jobs:
         hirsel.ai/markdown@1/laws/l8_upstream_regressions
         hirsel.ai/markdown@1/laws/l9_html_entities
         hirsel.ai/markdown@1/laws/l10_byte_order_mark_spans
-      floors: '{".": 10}'
+        hirsel.ai/markdown@1/laws/l11_pulldown_cmark_examples
+        hirsel.ai/markdown@1/laws/l12_event_order
+        hirsel.ai/markdown@1/laws/l13_gfm_work_is_linear
+      floors: '{".": 13}'

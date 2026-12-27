@@ -33,8 +33,8 @@ while id != 0 {
 
 `markdown.parse(source, dialect, budget)` returns `Result[markdown.Tree,
 markdown.ParseLimit]`. Pass `CommonMark` for the standard grammar, `Wiki` to also recognize `[[target]]` and
-`[[target|label]]` in inline content, or `Gfm` to enable GFM strikethrough (`~~text~~`)
-and the Wiki inline extension.
+`[[target|label]]` in inline content, or `Gfm` for tables, footnotes, strikethrough and task
+lists.
 
 ## The tree
 
@@ -62,20 +62,26 @@ delimiters. Without a pipe the label span is the target span. The label is also 
 wikilink's one child, a `Text` node. The target must be nonempty. A wikilink stays on one
 line, and its target and label are literal strings.
 
-## GFM coverage
+## GFM
 
-`Gfm` implements strikethrough, tables, task list items and footnotes. By number in the
-[GFM specification](https://github.github.com/gfm/), these examples do not apply:
+`Gfm` follows pulldown-cmark 0.13.0 with its tables, footnotes, strikethrough and task
+lists enabled, both in what it parses and in the HTML that `render` writes for the tree:
 
-| Extension | Examples |
-|---|---|
-| Tables | 198 to 205 |
-| Task list items | 279, 280 |
-| Footnotes | extension syntax |
-| Autolinks without `<` and `>` | 621 to 631 |
-| Disallowed raw HTML | 652 (`Omit` drops all raw HTML instead) |
+- A table's header row needs as many cells as its delimiter row. Shorter body rows are padded
+  and longer ones cut. `\|` is a literal pipe in a cell, also in code and raw HTML.
+- `[^label]: text` defines a footnote, in any container. Lines indented by four spaces
+  continue it. `[^label]` is a reference only if the label is defined, and notes are numbered
+  by first reference or definition, whichever comes first.
+- `~text~` and `~~text~~` are both strikethrough.
+- `[ ]`, `[x]` and `[X]` at the start of a list item are task markers: a `TaskListMarker`
+  node, the first child of the item's paragraph.
 
-Smart punctuation and heading identifiers are not supported.
+[`bench/parity`](bench/README.md#parity-with-pulldown-cmark) compares both on 274 documents:
+the HTML and the events are equal byte for byte. Where pulldown-cmark departs from CommonMark
+0.31.2 and `Gfm` does not follow, that file lists the case.
+
+Autolinks without `<` and `>`, smart punctuation and heading identifiers are not supported.
+Raw HTML is kept or dropped by the `RawHtml` policy, not by GFM's tag filter.
 
 ## Events
 
@@ -122,9 +128,11 @@ text: its output can hold any element, any attribute and script.
 For any input, the output of `render` under `Omit` holds:
 
 - only the elements `p`, `h1` to `h6`, `blockquote`, `ul`, `ol`, `li`, `pre`, `code`, `hr`,
-  `br`, `a`, `img`, `em` and `strong`;
+  `br`, `a`, `img`, `em` and `strong`, and for a `Gfm` tree `del`, `table`, `thead`, `tbody`,
+  `tr`, `th`, `td`, `input`, `sup` and `div`;
 - only the attributes `href` and `title` on `a`, `src`, `alt` and `title` on `img`, `class`
-  on `code` and `start` on `ol`;
+  on `code` and `start` on `ol`, and for a `Gfm` tree `style` on `th` and `td`, `disabled`,
+  `type` and `checked` on `input`, `class` on `sup`, and `class` and `id` on `div`;
 - no `href` or `src` that a browser reads with a scheme other than `http`, `https`,
   `mailto` or `tel`;
 - no comment, declaration or processing instruction.
@@ -139,7 +147,7 @@ The destination rule is the `SafeUrl` rule of
 It does not make a destination trustworthy: `https://evil.example/` is written. A `class`
 on `code` is `language-` and the first word of a fence's info string, without a second `language-`
 when the word has one, which is the
-author's text.
+author's text. The `id` of a footnote's `div` is its label, also the author's text.
 
 ### Refusals
 
@@ -156,7 +164,7 @@ renders the document as HTML.
 
 ## Laws
 
-`hirsel test . --all` runs ten laws in `laws.hirsel`, `pathological.hirsel` and
+`hirsel test . --all` runs thirteen laws in `laws.hirsel`, `pathological.hirsel` and
 `upstream.hirsel`. No expected value comes from the package.
 
 1. All 652 CommonMark 0.31.2 spec examples parse to a tree with valid, nested spans and
@@ -166,7 +174,7 @@ renders the document as HTML.
 3. A reference link spans only its use.
 4. Each budget refuses with its own limit.
 5. The `Omit` guarantee above, over an injection corpus of 60 documents, the 652 spec
-   examples and 4000 seeded random documents, in both dialects. The oracle is an HTML
+   examples and 4000 seeded random documents, in every dialect. The oracle is an HTML
    tokenizer written from the WHATWG states and the scheme rule of the WHATWG URL parser.
 6. A table of exact output bytes derived by hand, and the refusals.
 7. The 25 cmark 0.31.1 pathological inputs, and ten more shapes from commonmark.js and
@@ -185,9 +193,14 @@ renders the document as HTML.
    follow an unclosed comment, and `--->`, `??>` and `]]]>` close what they end.
 9. All 2125 character references of the HTML standard decode to their scalars.
 10. A leading byte order mark is skipped and spans still count it.
+11. 26 GFM documents parse to a tree with valid, nested spans and render under `Trusted` to
+    the HTML of pulldown-cmark 0.13.0, byte for byte.
+12. The event stream opens and closes every container around its leaves in source order.
+13. Repeated GFM delimiters parse within 64 work items per source byte, or refuse with
+    `Nesting`.
 
 ## License
 
 MIT. The parser and the renderer adapt algorithms from commonmark.js and entity data from cmark-gfm
-(BSD-2-Clause); the laws embed the CommonMark spec examples (CC-BY-SA-4.0) and the cmark pathological inputs (BSD-2-Clause). See
+(BSD-2-Clause), and GFM rules from pulldown-cmark (MIT); the laws embed the CommonMark spec examples (CC-BY-SA-4.0) and the cmark pathological inputs (BSD-2-Clause). See
 [NOTICES.md](NOTICES.md).

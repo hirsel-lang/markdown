@@ -1,5 +1,5 @@
 pkg_v1.Workspace(
-    members: ["examples"],
+    members: ["bench/parity", "examples"],
     root_package: Some(Package(
         name: "hirsel.ai/markdown",
         version: "1.0.4",

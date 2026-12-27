@@ -1,0 +1,380 @@
+//! The Hirsel side of the pulldown-cmark parity oracle and the matched benchmark.
+//! usage: parity MODE LIST [ROUNDS], with the documents that LIST names in the granted directory.
+
+fn say(out: Stdout, line: String) -> () waits {
+    result.unwrap(stdout.write(out, line))
+}
+
+fn put(mut out: Bytes, word: String) {
+    list.append(mut out, string.as_bytes(word))
+}
+
+fn put_escaped(mut out: Bytes, raw: Bytes) {
+    for c in raw {
+        if c == b'\\' {
+            put(mut out, "\\\\")
+        } else if c == b'\n' {
+            put(mut out, "\\n")
+        } else {
+            list.push(mut out, c)
+        }
+    }
+}
+
+fn part(tree: markdown.Tree, at: markdown.Slice) -> View[Bytes] in tree {
+    list.slice(string.as_bytes(tree.text), at.start, at.end)
+}
+
+fn put_slice(mut out: Bytes, tree: markdown.Tree, at: markdown.Slice) {
+    put_escaped(mut out, part(tree, at))
+}
+
+fn put_target(
+    mut out: Bytes,
+    tree: markdown.Tree,
+    word: String,
+    address: markdown.Slice,
+    title: markdown.Slice,
+) {
+    put(mut out, word)
+    put_slice(mut out, tree, address)
+    put(mut out, " ")
+    put_slice(mut out, tree, title)
+    put(mut out, "\n")
+}
+
+fn put_alignments(mut out: Bytes, columns: List[markdown.TableAlignment]) {
+    put(mut out, "+table [")
+    for k in 0u64 .. list.len(columns) {
+        if k != 0 {
+            put(mut out, ", ")
+        }
+        put(
+            mut out,
+            match columns[k] {
+                None => "None",
+                Left => "Left",
+                Center => "Center",
+                Right => "Right",
+            },
+        )
+    }
+    put(mut out, "]\n")
+}
+
+// The merged run of text or HTML pieces that is still open. `kind` is 0 when there is none.
+type Run {
+    kind: u8,
+    bytes: Bytes,
+}
+
+fn flush(mut out: Bytes, mut run: Run) {
+    if run.kind != 0 && list.len(run.bytes) != 0 {
+        list.push(mut out, run.kind)
+        list.push(mut out, b' ')
+        put_escaped(mut out, run.bytes)
+        list.push(mut out, b'\n')
+    }
+    run.kind = 0
+    list.clear(mut run.bytes)
+}
+
+fn extend(mut out: Bytes, mut run: Run, kind: u8, piece: Bytes) {
+    if run.kind != kind {
+        flush(mut out, mut run)
+        run.kind = kind
+    }
+    list.append(mut run.bytes, piece)
+}
+
+fn put_start(mut out: Bytes, tree: markdown.Tree, kind: markdown.Kind) {
+    match kind {
+        Document => {},
+        Paragraph => put(mut out, "+p\n"),
+        Heading(level, _) => put(mut out, "+h\(level)\n"),
+        BlockQuote => put(mut out, "+quote\n"),
+        ListBlock(ordered, start, _) => {
+            if ordered {
+                put(mut out, "+ol \(start)\n")
+            } else {
+                put(mut out, "+ul\n")
+            }
+        },
+        Item(_) => put(mut out, "+li\n"),
+        Table => {},
+        TableHead => put(mut out, "+thead\n"),
+        TableRow => put(mut out, "+tr\n"),
+        TableCell(_) => put(mut out, "+cell\n"),
+        TableHeaderCell(_) => put(mut out, "+cell\n"),
+        FootnoteDefinition(label) => {
+            put(mut out, "+note ")
+            put_slice(mut out, tree, label)
+            put(mut out, "\n")
+        },
+        CodeBlock(literal, info) => {
+            put(mut out, "+pre ")
+            put_slice(mut out, tree, info)
+            put(mut out, "\n")
+            if literal.start != literal.end {
+                put(mut out, "t ")
+                put_slice(mut out, tree, literal)
+                put(mut out, "\n")
+            }
+        },
+        Emphasis => put(mut out, "+em\n"),
+        Strong => put(mut out, "+strong\n"),
+        Strikethrough => put(mut out, "+del\n"),
+        Link(address, title) => put_target(mut out, tree, "+a ", address, title),
+        Image(address, title) => put_target(mut out, tree, "+img ", address, title),
+        Wikilink(_, _) => put(mut out, "+wiki\n"),
+        Text(_)
+            | SoftBreak
+            | HardBreak
+            | Code(_)
+            | HtmlInline(_)
+            | HtmlBlock(_)
+            | ThematicBreak
+            | FootnoteReference(_)
+            | TaskListMarker(_) => put(mut out, "+leaf\n"),
+    }
+}
+
+fn end_line(kind: markdown.Kind) -> String {
+    match kind {
+        Document => "",
+        Paragraph => "-p\n",
+        Heading(level, _) => "-h\(level)\n",
+        BlockQuote => "-quote\n",
+        ListBlock(ordered, _, _) => if ordered {
+            "-ol\n"
+        } else {
+            "-ul\n"
+        },
+        Item(_) => "-li\n",
+        Table => "-table\n",
+        TableHead => "-thead\n",
+        TableRow => "-tr\n",
+        TableCell(_) => "-cell\n",
+        TableHeaderCell(_) => "-cell\n",
+        FootnoteDefinition(_) => "-note\n",
+        CodeBlock(_, _) => "-pre\n",
+        Emphasis => "-em\n",
+        Strong => "-strong\n",
+        Strikethrough => "-del\n",
+        Link(_, _) => "-a\n",
+        Image(_, _) => "-img\n",
+        Wikilink(_, _) => "-wiki\n",
+        Text(_)
+            | SoftBreak
+            | HardBreak
+            | Code(_)
+            | HtmlInline(_)
+            | HtmlBlock(_)
+            | ThematicBreak
+            | FootnoteReference(_)
+            | TaskListMarker(_) => "-leaf\n",
+    }
+}
+
+// The alignments of the table whose `Start` is at `at`, read from its header cells.
+fn alignments(stream: List[markdown.Event], at: u64) -> List[markdown.TableAlignment] {
+    let mut out: List[markdown.TableAlignment] = list.new()
+    let mut k = at
+    while stream[k] != End(TableHead) {
+        if let Start(TableHeaderCell(alignment)) = stream[k] {
+            list.push(mut out, alignment)
+        }
+        k += 1
+    }
+    take out
+}
+
+// The peer has no paragraph events inside a tight list, so this drops them there.
+fn trace(tree: markdown.Tree) -> Bytes {
+    let stream = markdown.events(tree)
+    let mut out: Bytes = list.new()
+    let mut run = Run(kind: 0, bytes: list.new())
+    let mut tight: List[bool] = list.new()
+    list.push(mut tight, false)
+    for k in 0u64 .. list.len(stream) {
+        match stream[k] {
+            Text(at) => extend(mut out, mut run, b't', part(tree, at)),
+            HtmlBlock(at) => {
+                flush(mut out, mut run)
+                put(mut out, "+html\n")
+                extend(mut out, mut run, b'H', part(tree, at))
+                flush(mut out, mut run)
+                put(mut out, "-html\n")
+            },
+            Start(kind) => {
+                flush(mut out, mut run)
+                let outer = tight[list.len(tight) - 1]
+                match kind {
+                    ListBlock(_, _, close) => list.push(mut tight, close),
+                    Item(_) => list.push(mut tight, outer),
+                    Document
+                        | Paragraph
+                        | Heading(_, _)
+                        | BlockQuote
+                        | Table
+                        | TableHead
+                        | TableRow
+                        | TableCell(_)
+                        | TableHeaderCell(_)
+                        | FootnoteDefinition(_)
+                        | FootnoteReference(_)
+                        | TaskListMarker(_)
+                        | CodeBlock(_, _)
+                        | HtmlBlock(_)
+                        | ThematicBreak
+                        | Text(_)
+                        | SoftBreak
+                        | HardBreak
+                        | Code(_)
+                        | HtmlInline(_)
+                        | Emphasis
+                        | Strong
+                        | Strikethrough
+                        | Link(_, _)
+                        | Image(_, _)
+                        | Wikilink(_, _) => list.push(mut tight, false),
+                }
+                if kind == Table {
+                    put_alignments(mut out, alignments(stream, k))
+                }
+                if kind != Paragraph || !outer {
+                    put_start(mut out, tree, kind)
+                }
+            },
+            End(kind) => {
+                flush(mut out, mut run)
+                let _ = list.pop(mut tight)
+                if kind != Paragraph || !tight[list.len(tight) - 1] {
+                    put(mut out, end_line(kind))
+                }
+            },
+            Code(at) => {
+                flush(mut out, mut run)
+                put(mut out, "c ")
+                put_slice(mut out, tree, at)
+                put(mut out, "\n")
+            },
+            HtmlInline(at) => {
+                flush(mut out, mut run)
+                put(mut out, "h ")
+                put_slice(mut out, tree, at)
+                put(mut out, "\n")
+            },
+            FootnoteReference(at) => {
+                flush(mut out, mut run)
+                put(mut out, "ref ")
+                put_slice(mut out, tree, at)
+                put(mut out, "\n")
+            },
+            SoftBreak => {
+                flush(mut out, mut run)
+                put(mut out, "soft\n")
+            },
+            HardBreak => {
+                flush(mut out, mut run)
+                put(mut out, "hard\n")
+            },
+            Rule => {
+                flush(mut out, mut run)
+                put(mut out, "rule\n")
+            },
+            TaskListMarker(checked) => {
+                flush(mut out, mut run)
+                put(mut out, "task \(checked)\n")
+            },
+        }
+    }
+    take out
+}
+
+fn parsed(source: String) -> markdown.Tree {
+    let n = string.byte_len(source)
+    let budget = markdown.ParseBudget(source_bytes: n, work_items: 4096 + 64 * n, nesting: 128)
+    result.unwrap(markdown.parse(source, Gfm, budget))
+}
+
+fn page(source: String) -> Bytes {
+    let mut html: Bytes = list.new()
+    result.unwrap(markdown.render(mut html, parsed(source), Trusted))
+    take html
+}
+
+pub fn main(d: Dir, argv: Args, out: Stdout, clock: Clock) -> Result[(), String] waits {
+    let mode = string.from(option.unwrap(args.get(argv, 0)))
+    let mut raw: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut raw, option.unwrap(args.get(argv, 1))))
+    let rounds: u64 = match args.get(argv, 2) {
+        Some(word) => result.unwrap(int.parse_uint(word, 10)),
+        None => 1,
+    }
+    let mut files: List[String] = list.new()
+    let mut docs: List[String] = list.new()
+    let mut from = 0u64
+    while let Some(stop) = list.find_byte(raw, from, list.len(raw), b'\n') {
+        let mut line: Bytes = list.new()
+        list.append(mut line, list.slice(raw, from, stop))
+        let name = result.unwrap(string.from_utf8(take line))
+        let mut body: Bytes = list.new()
+        result.unwrap(std.file.read(d, mut body, name))
+        list.push(mut files, take name)
+        list.push(mut docs, result.unwrap(string.from_utf8(take body)))
+        from = stop + 1
+    }
+    let mut pages: List[Bytes] = list.new()
+    if mode == "--oracle" {
+        let mut all: Bytes = list.new()
+        let mut all_events: Bytes = list.new()
+        for k in 0u64 .. list.len(docs) {
+            let html = page(docs[k])
+            let events = trace(parsed(docs[k]))
+            say(out, "@@ \(files[k]) \(list.len(html)) \(list.len(events))\n")
+            result.unwrap(stdout.write_bytes(out, html))
+            result.unwrap(stdout.write_bytes(out, events))
+            list.append(mut all, html)
+            list.append(mut all_events, events)
+        }
+        say(out, "@@ html \(list.len(all)) \(std.sha256.hex(all))\n")
+        say(out, "@@ events \(list.len(all_events)) \(std.sha256.hex(all_events))\n")
+        return Ok(())
+    }
+    let start = host.mono_ns(clock)
+    if mode == "--bench-html" {
+        for _ in 0u64 .. rounds {
+            list.clear(mut pages)
+            for doc in docs {
+                list.push(mut pages, page(doc))
+            }
+        }
+    } else {
+        let mut count = 0u64
+        for _ in 0u64 .. rounds {
+            for doc in docs {
+                let tree = parsed(doc)
+                if mode == "--bench-parse" {
+                    count += list.len(markdown.events(tree))
+                } else {
+                    count += list.len(tree.nodes)
+                }
+            }
+        }
+        let ns = host.mono_ns(clock) - start
+        say(
+            out, "{\"engine\":\"hirsel\",\"mode\":\"\(mode)\",\"rounds\":\(rounds),\"ns\":\(ns),\"events\":\(count)}\n",
+        )
+        return Ok(())
+    }
+    let ns = host.mono_ns(clock) - start
+    let mut all: Bytes = list.new()
+    for html in pages {
+        list.append(mut all, html)
+    }
+    say(
+        out, "{\"engine\":\"hirsel\",\"mode\":\"html\",\"rounds\":\(rounds),\"ns\":\(ns),\"sha256\":\"\(std.sha256.hex(all))\"}\n",
+    )
+    Ok(())
+}

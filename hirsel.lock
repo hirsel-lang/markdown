@@ -8,6 +8,13 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("local/markdown_parity@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "bench/parity",
+            ),
+            edges: ["hirsel.ai/markdown@1", "std@1"],
+        )),
         ("local/template@0", LockRow(
             kind: Member(
                 version: "0.0.0",

@@ -72,21 +72,23 @@ pub type Event: key =
     | End(Kind)
     | Text(Slice)
     | Code(Slice)
-    | Html(Slice)
+    | HtmlInline(Slice)
+    | HtmlBlock(Slice)
     | SoftBreak
     | HardBreak
     | Rule
     | TaskListMarker(bool)
     | FootnoteReference(Slice)
-    | FootnoteDefinition(Slice)
 
 type EventFrame {
     id: u64,
     entered: bool,
 }
 
-/// A parsed document: the nodes in document order, and the text their slices index.
+/// A parsed document: the nodes in document order, the text their slices index, and the
+/// dialect that read them.
 pub type Tree {
+    dialect: Dialect,
     nodes: List[Node],
     text: String,
 }
@@ -212,6 +214,13 @@ type Parser {
     has_refs: bool,
     label: String,
     gfm: bool,
+    // The open paragraph's last line starts with a pipe, so it can be the header of a table
+    // that interrupts the paragraph.
+    heavy: bool,
+    // The alignment of each column of the last table.
+    columns: Bytes,
+    // The last footnote label read.
+    mark: Bytes,
 }
 
 fn block(tag: u8) -> Block {
@@ -469,6 +478,8 @@ fn add_line(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(), Pa
     Ok(())
 }
 
+// Appends a table cell. The row was split at the pipes that no backslash comes before, and
+// `\|` stands for a pipe before the cell's inlines are parsed.
 fn table_cell(
     mut budget: ParseState,
     mut p: Parser,
@@ -482,163 +493,231 @@ fn table_cell(
     let id = new_child(mut budget, mut p, parent, 12)?
     let (lo, hi) = trim_range(raw, a, b)
     let at = list.len(p.text)
-    list.append(mut p.text, list.slice(raw, lo, hi))
+    let mut from = lo
+    let mut segs = 0u64
+    loop {
+        let mut stop = hi
+        let mut k = from
+        while let Some(slash) = list.find_byte(raw, k, hi, b'\\') {
+            if slash + 1 < hi && raw[slash + 1] == b'|' {
+                stop = slash
+                break
+            }
+            k = slash + 1
+        }
+        if stop > from || stop == hi {
+            list.push(
+                mut p.segs,
+                Seg(
+                    at: thin(list.len(p.text)),
+                    src: thin(source + from),
+                    pad: 0,
+                    term: thin(source + hi),
+                ),
+            )
+            segs += 1
+            list.append(mut p.text, list.slice(raw, from, stop))
+        }
+        if stop == hi {
+            break
+        }
+        admit(mut budget, 1)?
+        from = stop + 1
+    }
     list.push(mut p.text, 10u8)
-    list.push(
-        mut p.segs,
-        Seg(at: thin(at), src: thin(source + lo), pad: 0, term: thin(source + hi)),
-    )
     p.blocks[id].a = thin(at)
     p.blocks[id].b = thin(list.len(p.text))
-    p.blocks[id].segs = 1
+    p.blocks[id].segs = thin(segs)
     p.blocks[id].html = alignment
     p.blocks[id].start = thin(source + lo)
     p.blocks[id].end = thin(source + hi)
     Ok(())
 }
 
-// A pipe preceded by an odd number of backslashes is escaped in a GFM table.
-// The backslashes stay in the cell so the inline parser can decode `\|` to `|`.
-fn table_pipe(line: Bytes, at: u64) -> bool {
-    if line[at] != b'|' {
-        return false
-    }
-    let mut backslashes: u64 = 0
-    let mut k = at
-    while k > 0 && line[k - 1] == b'\\' {
-        backslashes += 1
-        k -= 1
-    }
-    backslashes % 2 == 0
-}
-
-fn table_has_pipe(line: Bytes, a: u64, b: u64) -> bool {
-    let mut at = a
-    while at < b {
-        if table_pipe(line, at) {
-            return true
-        }
-        at += 1
-    }
-    false
-}
-
+// The cells of a row: `a` is not white space, and `b` follows the last byte that is not.
 fn table_parts(line: Bytes, a: u64, b: u64, mut out: List[(u64, u64)]) {
     let mut at = a
     if at < b && line[at] == b'|' {
         at += 1
     }
-    while at <= b {
+    while at < b {
         let start = at
-        if start == b {
-            break
-        }
-        while at < b && !table_pipe(line, at) {
+        while at < b && (line[at] != b'|' || at > a && line[at - 1] == b'\\') {
             at += 1
         }
         list.push(mut out, (start, at))
-        if at == b {
-            break
-        }
         at += 1
     }
 }
 
+// Whether the line is the delimiter row of a table, whose column alignments go to `columns`.
+fn table_separator(line: Bytes, from: u64, mut columns: Bytes) -> bool {
+    list.clear(mut columns)
+    let mut at = from
+    let mut pipe = false
+    if byte(line, at) == b'|' {
+        pipe = true
+        at += 1
+    }
+    let mut start = true
+    let mut hyphen = false
+    let mut align = 0u8
+    while at < size(line) {
+        let c = line[at]
+        if c == b':' {
+            if start {
+                align = 1
+            } else if align == 1 {
+                align = 2
+            } else if align == 0 {
+                align = 3
+            }
+            start = false
+        } else if c == b'-' {
+            start = false
+            hyphen = true
+        } else if c == b'|' {
+            if !hyphen {
+                return false
+            }
+            list.push(mut columns, align)
+            pipe = true
+            start = true
+            hyphen = false
+            align = 0
+        } else if c != 32 {
+            return false
+        }
+        at += 1
+    }
+    // Only a column that a pipe closes needs a hyphen.
+    let closed = list.len(columns) != 0
+    if !start {
+        list.push(mut columns, align)
+    }
+    pipe && (hyphen || closed)
+}
+
+// Makes the open paragraph's last line the header of a table if `line` is its delimiter row.
+// That line is the paragraph's only one, or starts with a pipe.
 fn start_table(
     mut budget: ParseState,
     mut p: Parser,
     line: Bytes,
     paragraph: u64,
 ) -> Result[bool, ParseLimit] {
-    if !p.gfm
-        || p.blocks[paragraph].kind != 1
-        || p.blocks[paragraph].segs != 1
-        || !table_has_pipe(line, p.nonspace, size(line)) {
+    if p.indent > 3 || !table_separator(line, p.nonspace, mut p.columns) {
         return Ok(false)
     }
-    let header_a = wide(p.blocks[paragraph].a)
-    let header_b = wide(p.blocks[paragraph].b) - 1
-    if header_b <= header_a {
+    if wide(p.blocks[paragraph].segs) > 1 {
+        let _ = remove_references(mut budget, mut p, paragraph)?
+    }
+    let segs = wide(p.blocks[paragraph].segs)
+    if segs == 0 || segs > 1 && !p.heavy {
         return Ok(false)
     }
+    let head_seg = p.segs[wide(p.blocks[paragraph].seg) + segs - 1]
+    let from = wide(head_seg.at)
+    let (lo, hi) = trim_range(p.text, from, wide(p.blocks[paragraph].b))
+    let source = wide(head_seg.src) + lo - from
     let mut header: Bytes = list.new()
-    list.append(mut header, list.slice(p.text, header_a, header_b))
-    if !table_separator(line, p.nonspace, size(line)) {
+    list.append(mut header, list.slice(p.text, lo, hi))
+    let n = size(header)
+    let mut slashes = n
+    while slashes > 0 && header[slashes - 1] == b'\\' {
+        slashes -= 1
+    }
+    let ends_in_break = (n - slashes) % 2 == 1 && wide(p.blocks[paragraph].b) - 1 == hi
+    let mut cells: List[(u64, u64)] = list.new()
+    table_parts(header, 0, n, mut cells)
+    let split = list.len(cells) > 1 || n > 0 && (header[0] == b'|' || table_pipe(header, n - 1))
+    if ends_in_break || !split || list.len(cells) != list.len(p.columns) {
         return Ok(false)
     }
-    let mut hs: List[(u64, u64)] = list.new()
-    let mut ds: List[(u64, u64)] = list.new()
-    table_parts(header, 0, size(header), mut hs)
-    table_parts(line, p.nonspace, size(line), mut ds)
-    if list.len(hs) == 0 {
-        return Ok(false)
+    let mut table = paragraph
+    if segs > 1 {
+        p.blocks[paragraph].segs -= 1
+        p.blocks[paragraph].b = thin(from)
+        let before = p.line_number - 2
+        finish_at(mut budget, paragraph, before, mut p)?
+        let parent = p.tip
+        table = new_child(mut budget, mut p, parent, 9)?
+        p.blocks[table].start = thin(source)
+        p.blocks[table].start_line = thin(p.line_number - 1)
+        p.tip = table
     }
-    p.blocks[paragraph].kind = 9
-    p.blocks[paragraph].flag = false
-    let head = new_child(mut budget, mut p, paragraph, 10)?
-    let row = new_child(mut budget, mut p, head, 11)?
-    let source = wide(p.segs[wide(p.blocks[paragraph].seg)].src)
-    let mut k = 0u64
-    while k < list.len(hs) {
-        let (a, b) = hs[k]
-        let align = if k < list.len(ds) {
-            let (da, db) = ds[k]
-            match table_alignment(line, da, db) {
-                None => 0u8,
-                Left => 1u8,
-                Center => 2u8,
-                Right => 3u8,
-            }
-        } else {
-            0u8
-        }
-        table_cell(mut budget, mut p, row, header, a, b, source, align)?
-        k += 1
-    }
-    p.blocks[row].open = false
+    p.blocks[table].kind = 9
+    p.blocks[table].html = 0
+    p.blocks[table].end = thin(p.ls + size(line))
+    let head = new_child(mut budget, mut p, table, 10)?
+    p.blocks[head].start = thin(source)
+    p.blocks[head].end = thin(source + n)
     p.blocks[head].open = false
+    for k in 0u64 .. list.len(cells) {
+        let (a, b) = cells[k]
+        let align = p.columns[k]
+        table_cell(mut budget, mut p, head, header, a, b, source, align)?
+    }
     p.offset = size(line)
     Ok(true)
 }
 
+fn table_pipe(line: Bytes, at: u64) -> bool {
+    line[at] == b'|' && (at == 0 || line[at - 1] != b'\\')
+}
+
+// Whether the line ends the table it could be a row of.
+fn ends_table(line: Bytes, at: u64, mut label: Bytes) -> bool {
+    let c = line[at]
+    if c == b'>' || c == b'|' && blank_from(line, at + 1) {
+        return true
+    }
+    if c == b'#' {
+        let end = at + run(line, at, c)
+        return end - at <= 6 && (end == size(line) || space(line[end]))
+    }
+    if c == b'`' || c == b'~' {
+        let n = run(line, at, c)
+        return n >= 3 && (c == b'~' || list.find_byte(line, at + n, size(line), c) == None)
+    }
+    if c == b'[' {
+        return footnote_definition(line, at, mut label) != None
+    }
+    let rest = list.slice(line, at, size(line))
+    if c == b'<' {
+        return html_block_type(rest, true) != 0
+    }
+    if (c == b'*' || c == b'_' || c == b'-') && thematic(rest) {
+        return true
+    }
+    (c == b'*' || c == b'+' || c == b'-' || int.is_ascii_digit(c))
+        && list_marker(rest, false) != None
+}
+
+// A row is padded or cut to the columns of its table.
 fn add_table_row(
     mut budget: ParseState,
     mut p: Parser,
     table: u64,
     line: Bytes,
 ) -> Result[(), ParseLimit] {
+    let (from, end) = trim_range(line, p.nonspace, size(line))
     let mut cells: List[(u64, u64)] = list.new()
-    table_parts(line, p.nonspace, size(line), mut cells)
-    if list.len(cells) == 0 {
-        return Ok(())
-    }
+    table_parts(line, from, end, mut cells)
     let row = new_child(mut budget, mut p, table, 11)?
-    let head = wide(p.blocks[table].first)
-    let header_row = if head == 0 {
-        0
-    } else {
-        wide(p.blocks[head].first)
-    }
-    let mut k = 0u64
-    while k < list.len(cells) {
-        let (a, b) = cells[k]
-        let mut align = 0u8
-        if header_row != 0 {
-            let mut cell = wide(p.blocks[header_row].first)
-            let mut i = 0u64
-            while cell != 0 && i < k {
-                cell = wide(p.blocks[cell].next);
-                i += 1
-            }
-            if cell != 0 {
-                align = p.blocks[cell].html
-            }
+    for k in 0u64 .. list.len(p.columns) {
+        let (a, b) = if k < list.len(cells) {
+            cells[k]
+        } else {
+            (end, end)
         }
-        table_cell(mut budget, mut p, row, line, a, b, p.ls, align)?
-        k += 1
+        let align = p.columns[k]
+        let source = p.ls
+        table_cell(mut budget, mut p, row, line, a, b, source, align)?
     }
-    p.blocks[row].start = thin(p.ls)
-    p.blocks[row].end = thin(p.term)
+    p.blocks[row].start = thin(p.ls + from)
+    p.blocks[row].end = thin(p.ls + end)
+    p.blocks[table].end = thin(p.ls + end)
     Ok(())
 }
 
@@ -734,6 +813,23 @@ fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Resul
     }
     p.blocks[id].open = false
     p.blocks[id].end_line = thin(line)
+    let mut unended = false
+    if p.gfm && (p.blocks[id].kind == 6 || p.blocks[id].kind == 7) {
+        let segs = wide(p.blocks[id].segs)
+        if segs > 1 || segs == 1 && wide(p.blocks[id].fence) == 0 {
+            // The last line has no line feed when the source ends without one.
+            let g = p.segs[wide(p.blocks[id].seg) + segs - 1]
+            let used = wide(p.blocks[id].b) - 1 - wide(g.at) - wide(g.pad)
+            unended = wide(g.src) + used == wide(g.term)
+            if unended
+                && wide(p.blocks[id].fence) != 0
+                && blank_from(list.slice(p.text, wide(g.at), list.len(p.text)), 0) {
+                p.blocks[id].b = g.at
+                unended = false
+            }
+        }
+    }
+    let full = p.blocks[id].b
     if p.blocks[id].kind == 6 {
         let a = wide(p.blocks[id].a)
         let b = wide(p.blocks[id].b)
@@ -784,6 +880,9 @@ fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Resul
             p.blocks[id].end_line -= thin(blank_lines)
         }
     }
+    if unended && p.blocks[id].b == full && full > 0 {
+        p.blocks[id].b -= 1
+    }
     if p.blocks[id].kind == 4 {
         let mut item = wide(p.blocks[id].first)
         let mut tight = true
@@ -809,7 +908,7 @@ fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Resul
             p.blocks[id].end_line = thin(wide(p.blocks[last].end_line))
         }
     }
-    if p.blocks[id].kind == 5 {
+    if p.blocks[id].kind == 5 || p.blocks[id].kind == 13 {
         let last = wide(p.blocks[id].last)
         p.blocks[id].end_line = if last == 0 {
             p.blocks[id].start_line
@@ -1128,27 +1227,80 @@ fn list_marker(s: Bytes, paragraph: bool) -> Option[(u64, u8, u64, bool)] {
     Some((n, byte(s, n - 1), start, ordered))
 }
 
-// Returns the label range and the byte after a GFM footnote definition marker.
-fn footnote_definition(s: Bytes, at: u64) -> Option[(u64, u64, u64)] {
+// Reads the footnote label that starts at `at`, after `[^`, into `out` with its white space
+// collapsed. Returns the byte after its `]`.
+fn footnote_label(s: Bytes, at: u64, mut out: Bytes) -> Option[u64] {
+    list.clear(mut out)
+    let mut i = at
+    let mut gap = false
+    while i < size(s) && s[i] != b']' {
+        let c = s[i]
+        if c == b'[' || c == 10 {
+            return None
+        }
+        if whitespace(c) {
+            gap = list.len(out) != 0
+            i += 1
+            continue
+        }
+        if gap {
+            list.push(mut out, 32u8)
+            gap = false
+        }
+        list.push(mut out, c)
+        i += 1
+        if c == b'\\' && i < size(s) && punctuation(s[i]) {
+            list.push(mut out, s[i])
+            i += 1
+        }
+    }
+    if i >= size(s) || list.len(out) == 0 {
+        None
+    } else {
+        Some(i + 1)
+    }
+}
+
+// Reads the label of the footnote definition at `at`, and returns the byte after its colon.
+fn footnote_definition(s: Bytes, at: u64, mut label: Bytes) -> Option[u64] {
     if byte(s, at) != b'[' || byte(s, at + 1) != b'^' {
         return None
     }
-    let start = at + 2
-    let mut i = start
-    while i < size(s) && s[i] != b']' {
-        if whitespace(s[i]) || s[i] == b'[' {
-            return None
-        }
-        i += 1
+    let after = footnote_label(s, at + 2, mut label)?
+    if byte(s, after) == b':' {
+        Some(after + 1)
+    } else {
+        None
     }
-    if i == start || i >= size(s) || byte(s, i + 1) != b':' {
+}
+
+// Whether the task marker at `at` is checked. A line end counts as the space after it, and
+// the end of the source does not.
+fn task_marker(p: Parser, line: Bytes, at: u64) -> Option[bool] {
+    if byte(line, at) != b'[' || byte(line, at + 2) != b']' {
         return None
     }
-    let mut after = i + 2
-    if space(byte(s, after)) {
-        after += 1
+    if at + 3 == size(line) {
+        if p.term == p.ls + size(line) {
+            return None
+        }
+    } else if !whitespace(line[at + 3]) {
+        return None
     }
-    Some((start, i, after))
+    let c = line[at + 1]
+    if c == b'x' || c == b'X' {
+        Some(true)
+    } else if whitespace(c) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+// Whether a list item holds more than a task marker.
+fn holds_blocks(blocks: List[Block], item: u64) -> bool {
+    let first = wide(blocks[item].first)
+    first != 0 && (blocks[first].kind != 14 || blocks[first].next != 0)
 }
 
 fn continue_block(
@@ -1174,9 +1326,13 @@ fn continue_block(
     }
     if tag == 5 {
         let padding = wide(p.blocks[id].indent) + wide(p.blocks[id].padding)
+        // An item can begin with only one blank line, whatever that line's indent.
+        if p.blank && !holds_blocks(p.blocks, id) {
+            return Ok(1)
+        }
         if p.indent >= padding {
             advance(mut p, line, padding, true)
-        } else if p.blank && wide(p.blocks[id].first) != 0 {
+        } else if p.blank {
             advance_nonspace(mut p)
         } else {
             return Ok(1)
@@ -1188,7 +1344,7 @@ fn continue_block(
     }
     if tag == 9 {
         return Ok(
-            if p.blank || !contains(list.slice(line, p.nonspace, size(line)), b"|") {
+            if p.blank || ends_table(line, p.nonspace, mut p.mark) {
                 1
             } else {
                 0
@@ -1252,6 +1408,49 @@ fn continue_block(
     Ok(1)
 }
 
+// Reads the task marker that starts the item `id`. It starts a paragraph whatever the text
+// after it looks like, and with no text it is alone in the item.
+fn start_task(
+    mut budget: ParseState,
+    mut p: Parser,
+    line: Bytes,
+    id: u64,
+    checked: bool,
+) -> Result[u8, ParseLimit] {
+    let code = if checked {
+        2u8
+    } else {
+        1u8
+    }
+    let marker = thin(p.ls + p.offset)
+    let alone = blank_from(line, p.offset + 3)
+    find_nonspace(mut p, line)
+    if !alone {
+        advance(mut p, line, 3, false)
+        find_nonspace(mut p, line)
+        advance_nonspace(mut p)
+    }
+    let child = add_block(
+        mut budget,
+        mut p,
+        line,
+        if alone {
+            14
+        } else {
+            1
+        },
+    )?
+    p.blocks[id].html = code
+    p.blocks[child].html = code
+    p.blocks[child].ia = marker
+    if alone {
+        let close_line = p.line_number
+        finish_at(mut budget, child, close_line, mut p)?
+        p.offset = size(line)
+    }
+    Ok(2)
+}
+
 fn start_block(
     mut budget: ParseState,
     mut p: Parser,
@@ -1261,32 +1460,29 @@ fn start_block(
     let from = p.nonspace
     let length = size(line)
     let c = byte(line, from)
-    if p.gfm && container == 0 {
-        if let Some((label_start, label_end, content_start)) = footnote_definition(line, from) {
+    if p.gfm && c == b'[' && p.indent < 4 {
+        if let Some(content) = footnote_definition(line, from, mut p.mark) {
             close_unmatched(mut budget, mut p)?
-            let id = add_block(mut budget, mut p, line, 13)?
-            let label_at = list.len(p.text)
-            list.append(mut p.text, list.slice(line, label_start, label_end))
-            p.blocks[id].ia = thin(label_at)
-            p.blocks[id].ib = thin(list.len(p.text))
-            map.insert(
-                mut p.footnotes,
-                bytes_to_string(list.slice(line, label_start, label_end)),
-                true,
-            )
-            p.blocks[id].a = thin(list.len(p.text))
-            p.blocks[id].b = p.blocks[id].a
-            p.blocks[id].seg = thin(list.len(p.segs))
-            advance_nonspace(mut p)
-            advance(mut p, line, content_start - from, false)
-            let para = add_block(mut budget, mut p, line, 1)?
-            p.blocks[para].start = thin(p.ls + content_start)
-            if content_start < length {
-                add_line(mut budget, mut p, line)?
+            // A definition ends the one it would open directly in.
+            while !can_contain(p.blocks[p.tip].kind, 13) || p.blocks[p.tip].kind == 13 {
+                let close_id = p.tip
+                let close_line = p.line_number - 1
+                finish_at(mut budget, close_id, close_line, mut p)?
             }
-            p.tip = id
-            p.offset = length
-            return Ok(2)
+            let id = add_block(mut budget, mut p, line, 13)?
+            p.blocks[id].ia = thin(list.len(p.text))
+            list.append(mut p.text, p.mark)
+            p.blocks[id].ib = thin(list.len(p.text))
+            normalize_label(mut p.label, p.mark)
+            map.insert(mut p.footnotes, string.from(p.label), true)
+            advance_nonspace(mut p)
+            advance(mut p, line, content - from, false)
+            while whitespace(byte(line, p.offset)) {
+                advance(mut p, line, 1, false)
+            }
+            // Tab stops in the footnote count from its first block.
+            p.column = 0
+            return Ok(1)
         }
     }
     if p.gfm && p.blocks[container].kind == 1 {
@@ -1425,6 +1621,11 @@ fn start_block(
                 let id = add_block(mut budget, mut p, line, 5)?
                 p.blocks[id].indent = thin(indent)
                 p.blocks[id].padding = thin(padding)
+                if p.gfm {
+                    if let Some(checked) = task_marker(p, line, p.offset) {
+                        return start_task(mut budget, mut p, line, id, checked)
+                    }
+                }
                 return Ok(1)
             }
         }
@@ -1453,14 +1654,6 @@ fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(),
     p.offset = 0
     p.column = 0
     p.partial = false
-    if p.gfm && p.tip != 0 && p.blocks[p.tip].kind == 1 {
-        find_nonspace(mut p, line)
-        if start_table(mut budget, mut p, line, p.tip)? {
-            return Ok(())
-        }
-        p.offset = 0
-        p.column = 0
-    }
     let mut container: u64 = 0
     while wide(p.blocks[container].last) != 0 && p.blocks[wide(p.blocks[container].last)].open {
         let child = wide(p.blocks[container].last)
@@ -1490,21 +1683,18 @@ fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(),
         leaf = res == 2
     }
     if !p.closed && !p.blank && p.blocks[p.tip].kind == 1 {
-        if start_table(mut budget, mut p, line, p.tip)? {
-            return Ok(())
-        }
+        // The delimiter row of a table is not in the containers of a lazy line.
+        p.heavy = false
         add_line(mut budget, mut p, line)?
-    } else if !p.blank && p.blocks[p.tip].kind == 9 {
-        if p.blocks[p.tip].flag {
-            p.blocks[p.tip].flag = false
-        } else {
-            add_table_row(mut budget, mut p, p.tip, line)?
-            p.offset = size(line)
+    } else if p.blocks[container].kind == 9 {
+        if p.offset < size(line) {
+            add_table_row(mut budget, mut p, container, line)?
         }
     } else {
         close_unmatched(mut budget, mut p)?
         let tag = p.blocks[container].kind
         if tag == 1 || tag == 6 || tag == 7 {
+            p.heavy = p.indent < 4 && byte(line, p.offset) == b'|'
             add_line(mut budget, mut p, line)?
             if tag == 7
                 && html_closed(list.slice(line, p.offset, size(line)), p.blocks[container].html) {
@@ -1701,18 +1891,26 @@ fn uri_byte(s: Bytes, extra: Bytes, decoded: bool, i: u64) -> u8 {
     }
 }
 
-fn uri_plain(s: Bytes, extra: Bytes, decoded: bool, i: u64, b: u64) -> bool {
+fn uri_plain(s: Bytes, extra: Bytes, decoded: bool, i: u64, b: u64, gfm: bool) -> bool {
     let c = uri_byte(s, extra, decoded, i)
     alpha_numeric(c)
         || list.contains(string.as_bytes(";/?:@&=+$,-_.!~*'()#"), c)
+        || gfm && (c == b'^' || c == b'%')
         || c == 37
             && i + 2 < b
             && int.ascii_digit(uri_byte(s, extra, decoded, i + 1), 16) != None
             && int.ascii_digit(uri_byte(s, extra, decoded, i + 2), 16) != None
 }
 
-// Percent-encodes a text range of `s` or of `extra`, as commonmark.js normalizeURI does.
-fn normalize_uri(s: Bytes, base: u64, range: (u64, u64), mut extra: Bytes) -> (u64, u64) {
+// Percent-encodes a text range of `s` or of `extra`, as commonmark.js normalizeURI does, or
+// as pulldown-cmark-escape's escape_href does for GFM.
+fn normalize_uri(
+    s: Bytes,
+    base: u64,
+    range: (u64, u64),
+    mut extra: Bytes,
+    gfm: bool,
+) -> (u64, u64) {
     let (ra, rb) = range
     let decoded = ra >= EXTRA
     let shift = if decoded {
@@ -1723,7 +1921,7 @@ fn normalize_uri(s: Bytes, base: u64, range: (u64, u64), mut extra: Bytes) -> (u
     let a = ra - shift
     let b = rb - shift
     let mut i = a
-    while i < b && uri_plain(s, extra, decoded, i, b) {
+    while i < b && uri_plain(s, extra, decoded, i, b, gfm) {
         i += 1
     }
     if i == b {
@@ -1733,7 +1931,7 @@ fn normalize_uri(s: Bytes, base: u64, range: (u64, u64), mut extra: Bytes) -> (u
     i = a
     while i < b {
         let c = uri_byte(s, extra, decoded, i)
-        if uri_plain(s, extra, decoded, i, b) {
+        if uri_plain(s, extra, decoded, i, b, gfm) {
             list.push(mut extra, c)
         } else {
             let (high, low) = std.hex.encode_byte(c, true)
@@ -1761,7 +1959,13 @@ fn skip_space(s: Bytes, at: u64) -> u64 {
 }
 
 // Returns the destination's text range and where it ends in `s`.
-fn destination(s: Bytes, base: u64, mut extra: Bytes, at: u64) -> Option[(u64, u64, u64)] {
+fn destination(
+    s: Bytes,
+    base: u64,
+    mut extra: Bytes,
+    at: u64,
+    gfm: bool,
+) -> Option[(u64, u64, u64)] {
     let angle = byte(s, at) == 60
     let begin = if angle {
         at + 1
@@ -1779,7 +1983,7 @@ fn destination(s: Bytes, base: u64, mut extra: Bytes, at: u64) -> Option[(u64, u
         if angle {
             if c == 62 {
                 let raw = unescape(list.slice(s, 0, i), base, begin, mut extra, true)
-                let (da, db) = normalize_uri(s, base, raw, mut extra)
+                let (da, db) = normalize_uri(s, base, raw, mut extra, gfm)
                 return Some((da, db, i + 1))
             }
             if c == 60 || c == 10 {
@@ -1810,7 +2014,7 @@ fn destination(s: Bytes, base: u64, mut extra: Bytes, at: u64) -> Option[(u64, u
         i
     }
     let bare = unescape(list.slice(s, 0, stop), base, begin, mut extra, true)
-    let (da, db) = normalize_uri(s, base, bare, mut extra)
+    let (da, db) = normalize_uri(s, base, bare, mut extra, gfm)
     Some((da, db, stop))
 }
 
@@ -1915,6 +2119,7 @@ fn reference(
     mut extra: Bytes,
     mut refs: Map[String, Reference],
     mut label: String,
+    gfm: bool,
 ) -> Result[u64, ParseLimit] {
     let n = label_end(s, 0)
     if n == 0 || byte(s, n) != 58 {
@@ -1926,7 +2131,7 @@ fn reference(
     }
     let mark = list.len(extra)
     let dest_start = skip_space(s, n + 1)
-    let Some((da, db, end)) = destination(s, base, mut extra, dest_start) else {
+    let Some((da, db, end)) = destination(s, base, mut extra, dest_start, gfm) else {
         return Ok(0)
     }
     let after_space = skip_space(s, end)
@@ -1956,6 +2161,10 @@ fn reference(
 }
 
 fn remove_references(mut budget: ParseState, mut p: Parser, id: u64) -> Result[bool, ParseLimit] {
+    if p.blocks[id].html != 0 {
+        // The paragraph starts with a task marker.
+        return Ok(true)
+    }
     let first = wide(p.blocks[id].a)
     let b = wide(p.blocks[id].b)
     let mut a = first
@@ -1967,6 +2176,7 @@ fn remove_references(mut budget: ParseState, mut p: Parser, id: u64) -> Result[b
             mut p.extra,
             mut p.refs,
             mut p.label,
+            p.gfm,
         )?
         if n == 0 {
             break
@@ -2063,11 +2273,15 @@ type Ip {
     // Bytes read for inline links and not yet charged.
     scanned: u64,
     label: String,
+    // The last footnote label read.
+    mark: Bytes,
     special: Bytes,
     has_ticks: bool,
     has_refs: bool,
     wiki: bool,
     gfm: bool,
+    // The subject is a table cell.
+    cell: bool,
     at: u64,
     top: u64,
     // Where the subject starts in the text, and its lines.
@@ -2099,6 +2313,26 @@ fn origin(s: Bytes, segs: List[Seg], mut ip: Ip, x: u64, y: u64) -> (u64, u64) {
         let start = src_start(segs[ip.seg], first)
         (start, start)
     }
+}
+
+// The text range of subject bytes `x .. y` of a table cell as the source has them, with the
+// backslash that came before each pipe a line of the cell starts with.
+fn cell_source(s: Bytes, segs: List[Seg], mut ip: Ip, x: u64, y: u64) -> (u64, u64) {
+    let first = seg_of(segs, ip.seg_lo, ip.seg_hi, ip.seg, ip.base + x)
+    let last = seg_of(segs, ip.seg_lo, ip.seg_hi, first, ip.base + y - 1)
+    if first == last {
+        return (ip.base + x, ip.base + y)
+    }
+    let a = EXTRA + list.len(ip.extra)
+    let mut from = x
+    for k in first + 1 .. last + 1 {
+        let stop = wide(segs[k].at) - ip.base
+        list.append(mut ip.extra, list.slice(s, from, stop))
+        list.push(mut ip.extra, b'\\')
+        from = stop
+    }
+    list.append(mut ip.extra, list.slice(s, from, y))
+    (a, EXTRA + list.len(ip.extra))
 }
 
 fn add_inode(mut budget: ParseState, mut ip: Ip, node: Inode) -> Result[u64, ParseLimit] {
@@ -2219,13 +2453,22 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
         } else {
             0
         }
-        let index = marker_base + flanking_class + ip.delimiters[closer].original % 3
+        let index = if marker == 126 {
+            marker_base
+        } else {
+            marker_base + flanking_class + ip.delimiters[closer].original % 3
+        }
         let mut opener = ip.delimiters[closer].prev
         while opener > bottom && opener > bounds[index] {
             let odd = (ip.delimiters[closer].opens || ip.delimiters[opener].closes)
                 && ip.delimiters[closer].original % 3 != 0
                 && (ip.delimiters[closer].original + ip.delimiters[opener].original) % 3 == 0
-            if ip.delimiters[opener].marker == marker && ip.delimiters[opener].opens && !odd {
+            let paired = marker != 126
+                || ip.delimiters[opener].original == ip.delimiters[closer].original
+            if ip.delimiters[opener].marker == marker
+                && ip.delimiters[opener].opens
+                && !odd
+                && paired {
                 break
             }
             opener = ip.delimiters[opener].prev
@@ -2240,7 +2483,7 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
             continue
         }
         let used: u64 = if marker == 126 {
-            2
+            ip.delimiters[closer].original
         } else if ip.delimiters[opener].count >= 2 && ip.delimiters[closer].count >= 2 {
             2
         } else {
@@ -2328,7 +2571,7 @@ fn scalar_at(s: Bytes, pos: u64) -> char {
 }
 
 // Whether the scalar before or at `at` is whitespace, and whether it is punctuation.
-fn adjacent_class(s: Bytes, at: u64, previous: bool) -> (bool, bool) {
+fn adjacent_class(s: Bytes, at: u64, previous: bool, gfm: bool) -> (bool, bool) {
     if previous && at == 0 || !previous && at == size(s) {
         return (true, false)
     }
@@ -2339,7 +2582,7 @@ fn adjacent_class(s: Bytes, at: u64, previous: bool) -> (bool, bool) {
     }
     let near = s[pos]
     if near < 128 {
-        return (near == 32 || near >= 9 && near <= 13 && near != 11, punctuation(near))
+        return (whitespace(near) && (gfm || near != 11), punctuation(near))
     }
     if previous {
         while pos > 0 && s[pos] >= 128 && s[pos] < 192 {
@@ -2347,7 +2590,12 @@ fn adjacent_class(s: Bytes, at: u64, previous: bool) -> (bool, bool) {
         }
     }
     let c = scalar_at(s, pos)
-    (char.category(c) == Zs, unicode_punctuation(c))
+    let white = if gfm {
+        char.is_whitespace(c)
+    } else {
+        char.category(c) == Zs
+    }
+    (white, unicode_punctuation(c))
 }
 
 fn handle_delimiter(
@@ -2358,12 +2606,23 @@ fn handle_delimiter(
 ) -> Result[(), ParseLimit] {
     let c = s[ip.at]
     let n = run(s, ip.at, c)
-    let (before_ws, before_punct) = adjacent_class(s, ip.at, true)
-    let (after_ws, after_punct) = adjacent_class(s, ip.at + n, false)
+    let (before_ws, before_punct) = adjacent_class(s, ip.at, true, ip.gfm)
+    let (after_ws, after_punct) = adjacent_class(s, ip.at + n, false, ip.gfm)
     let left = !after_ws && (!after_punct || before_ws || before_punct)
     let right = !before_ws && (!before_punct || after_ws || after_punct)
-    let opens = left && (c != 95 || !right || before_punct)
-    let closes = right && (c != 95 || !left || after_punct)
+    let mut opens = left && (c != 95 || !right || before_punct)
+    let mut closes = right && (c != 95 || !left || after_punct)
+    if c == 126 {
+        // Only a pair of tildes can open or close inside a word.
+        opens = !after_ws && (n == 2 || before_ws || before_punct)
+        closes = !before_ws
+            && (
+                n == 2 && !before_punct
+                    || after_ws
+                    || after_punct
+                    || ip.at > 0 && s[ip.at - 1] == 126
+            )
+    }
     let start = ip.at
     let id = text_node(mut budget, mut ip, s, segs, start, start + n)?
     if opens || closes {
@@ -2444,12 +2703,62 @@ fn uri_scheme(s: Bytes) -> bool {
     true
 }
 
+// Reads the label of the footnote reference that starts at `at` into `label`, and returns
+// the byte after it.
+fn footnote_reference(s: Bytes, at: u64, mut label: Bytes) -> Option[u64] {
+    if byte(s, at) != b'[' || byte(s, at + 1) != b'^' || byte(s, at + 2) == b']' {
+        return None
+    }
+    footnote_label(s, at + 2, mut label)
+}
+
+// Whether `[..]` at `at .. end` can name a link definition for the brackets before it. A
+// blank label and a footnote reference cannot.
+fn link_label(s: Bytes, at: u64, end: u64, mut label: Bytes) -> bool {
+    let (lo, hi) = trim_range(s, at + 1, end - 1)
+    lo != hi && footnote_reference(s, at, mut label) == None
+}
+
+// Replaces what follows the bracket with a reference to the footnote `ip.mark`. The `!` of an
+// image's bracket stays as text. No bracket before a reference can open a link.
+fn close_footnote(
+    mut budget: ParseState,
+    mut ip: Ip,
+    s: Bytes,
+    segs: List[Seg],
+    bracket: Bracket,
+) -> Result[(), ParseLimit] {
+    let id = bracket.node
+    if bracket.image {
+        ip.nodes[id].b -= 1
+        ip.nodes[id].e -= 1
+        ip.nodes[id].next = 0
+        ip.last = id
+    } else {
+        let prev = wide(ip.nodes[id].prev)
+        ip.nodes[prev].next = 0
+        ip.last = prev
+    }
+    ip.top = bracket.delimiter
+    ip.delimiters[bracket.delimiter].next = 0
+    list.clear(mut ip.brackets)
+    ip.spent = 0
+    let a = EXTRA + list.len(ip.extra)
+    list.append(mut ip.extra, ip.mark)
+    let b = EXTRA + list.len(ip.extra)
+    let stop = ip.at
+    let extent = origin(s, segs, mut ip, bracket.index, stop)
+    let _ = inode(mut budget, mut ip, 20, a, b, extent)?
+    Ok(())
+}
+
 fn close_bracket(
     mut budget: ParseState,
     mut ip: Ip,
     s: Bytes,
     segs: List[Seg],
     refs: Map[String, Reference],
+    footnotes: Map[String, bool],
 ) -> Result[(), ParseLimit] {
     ip.at += 1
     let after = ip.at
@@ -2483,8 +2792,24 @@ fn close_bracket(
             ip.at = end
         }
     }
+    let mut end = after
+    if !matched && (ip.has_refs || ip.gfm) {
+        end = label_end(s, after)
+        if ip.gfm && end > after + 2 && !link_label(s, after, end, mut ip.mark) {
+            end = after
+        }
+    }
+    if !matched && ip.gfm && end <= after + 2 {
+        if let Some(close) = footnote_reference(s, bracket.index, mut ip.mark) {
+            normalize_label(mut ip.label, ip.mark)
+            if close == after && map.contains(footnotes, ip.label) {
+                return close_footnote(mut budget, mut ip, s, segs, bracket)
+            }
+            let _ = text_node(mut budget, mut ip, s, segs, after - 1, after)?
+            return Ok(())
+        }
+    }
     if !matched && ip.has_refs {
-        let end = label_end(s, after)
         string.clear(mut ip.label)
         if end > after + 2 {
             normalize_label(mut ip.label, list.slice(s, after + 1, end - 1))
@@ -2683,7 +3008,8 @@ fn parse_inlines(
         }
         if c == 10 {
             let mut content_end = start
-            while content_end > 0 && s[content_end - 1] == 32 {
+            while content_end > 0
+                && (s[content_end - 1] == 32 || ip.gfm && s[content_end - 1] == 9) {
                 content_end -= 1
             }
             let hard = start - content_end >= 2
@@ -2720,8 +3046,8 @@ fn parse_inlines(
             continue
         }
         if c == 42 || c == 95 || c == 126 {
-            if c == 126 && (!ip.gfm || run(s, start, c) < 2) {
-                let end = next_special(s, ip.special, start + 1)
+            if c == 126 && (!ip.gfm || run(s, start, c) > 2) {
+                let end = next_special(s, ip.special, start + run(s, start, c))
                 let _ = text_node(mut budget, mut ip, s, segs, start, end)?
                 ip.at = end
                 continue
@@ -2762,29 +3088,6 @@ fn parse_inlines(
             }
         }
         if c == 91 || c == 33 && byte(s, start + 1) == 91 {
-            if c == 91 && ip.gfm && byte(s, start + 1) == b'^' {
-                let mut end = start + 2
-                while end < length && s[end] != b']' {
-                    end += 1
-                }
-                if end > start + 2 && end < length {
-                    let mut valid = true
-                    for k in start + 2 .. end {
-                        if whitespace(s[k]) || s[k] == b'[' {
-                            valid = false
-                        }
-                    }
-                    let label = list.slice(s, start + 2, end)
-                    if valid && map.contains(footnotes, bytes_to_string(label)) {
-                        let at = EXTRA + list.len(ip.extra)
-                        list.append(mut ip.extra, label)
-                        let extent = origin(s, segs, mut ip, start, end + 1)
-                        let _ = inode(mut budget, mut ip, 20, at, at + size(label), extent)?
-                        ip.at = end + 1
-                        continue
-                    }
-                }
-            }
             let image = c == 33
             ip.at += if image {
                 2
@@ -2815,7 +3118,7 @@ fn parse_inlines(
             continue
         }
         if c == 93 {
-            close_bracket(mut budget, mut ip, s, segs, refs)?
+            close_bracket(mut budget, mut ip, s, segs, refs, footnotes)?
             continue
         }
         if c == 60 {
@@ -2827,10 +3130,11 @@ fn parse_inlines(
                 let content = list.slice(s, start + 1, end)
                 let email = email_address(content)
                 if email || uri_scheme(content) {
-                    let (
-                        va,
-                        vb,
-                    ) = unescape(list.slice(s, 0, end), ip.base, start + 1, mut ip.extra, false)
+                    let (va, vb) = if ip.gfm {
+                        (ip.base + start + 1, ip.base + end)
+                    } else {
+                        unescape(list.slice(s, 0, end), ip.base, start + 1, mut ip.extra, false)
+                    }
                     let mut whole = (va, vb)
                     if email {
                         let mark = list.len(ip.extra)
@@ -2846,7 +3150,7 @@ fn parse_inlines(
                         }
                         whole = (EXTRA + mark, EXTRA + list.len(ip.extra))
                     }
-                    let (da, db) = normalize_uri(s, ip.base, whole, mut ip.extra)
+                    let (da, db) = normalize_uri(s, ip.base, whole, mut ip.extra, ip.gfm)
                     let extent = origin(s, segs, mut ip, start, end + 1)
                     let index = list.len(ip.targets)
                     let id = inode(mut budget, mut ip, 16, index, 0, extent)?
@@ -2860,8 +3164,11 @@ fn parse_inlines(
             let html_end = html_tag_end(s, start, mut missing)
             if html_end > start {
                 let extent = origin(s, segs, mut ip, start, html_end)
-                let a = ip.base + start
-                let b = ip.base + html_end
+                let (a, b) = if ip.cell {
+                    cell_source(s, segs, mut ip, start, html_end)
+                } else {
+                    (ip.base + start, ip.base + html_end)
+                }
                 let _ = inode(mut budget, mut ip, 13, a, b, extent)?
                 ip.at = html_end
                 continue
@@ -2896,91 +3203,6 @@ fn fixed(x: u64, content: u64) -> u64 {
 
 fn text_slice(a: u64, b: u64, content: u64) -> Slice {
     Slice(start: fixed(a, content), end: fixed(b, content))
-}
-
-// A GFM task marker is part of the list item syntax. The marker is retained in the
-// source span but omitted from the paragraph's inline content.
-fn task_prefix(blocks: List[Block], text: Bytes, item: u64) -> Option[bool] {
-    if item == 0 || blocks[item].kind != 5 {
-        return None
-    }
-    let child = wide(blocks[item].first)
-    if child == 0 || blocks[child].kind != 1 {
-        return None
-    }
-    let a = wide(blocks[child].a)
-    let b = wide(blocks[child].b)
-    if b - a < 4 || text[a] != b'[' || text[a + 2] != b']' || text[a + 3] != 32 {
-        return None
-    }
-    if text[a + 1] == 32 {
-        Some(false)
-    } else if text[a + 1] == b'x' || text[a + 1] == b'X' {
-        Some(true)
-    } else {
-        None
-    }
-}
-
-fn table_separator(line: Bytes, a: u64, b: u64) -> bool {
-    let mut at = a
-    let mut seen = false
-    while at < b {
-        while at < b && (space(line[at]) || line[at] == b'|') {
-            at += 1
-        }
-        let start = at
-        while at < b && line[at] != b'|' {
-            at += 1
-        }
-        let (lo, hi) = trim_range(line, start, at)
-        if hi <= lo || hi - lo < 2 {
-            return false
-        }
-        let left = line[lo] == b':'
-        let right = line[hi - 1] == b':'
-        let mut k = lo
-            + if left {
-                1
-            } else {
-                0
-            }
-        let stop = hi -
-            if right {
-                1
-            } else {
-                0
-            }
-        while k < stop && line[k] == b'-' {
-            k += 1
-        }
-        if k != stop {
-            return false
-        }
-        seen = true
-        if at < b {
-            at += 1
-        }
-    }
-    seen
-}
-
-fn table_alignment(line: Bytes, a: u64, b: u64) -> TableAlignment {
-    let (lo, hi) = trim_range(line, a, b)
-    if hi <= lo {
-        return None
-    }
-    let left = line[lo] == b':'
-    let right = line[hi - 1] == b':'
-    if left && right {
-        Center
-    } else if left {
-        Left
-    } else if right {
-        Right
-    } else {
-        None
-    }
 }
 
 fn inline_kind(n: Inode, targets: List[Target], content: u64) -> Kind {
@@ -3074,6 +3296,9 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         has_refs: false,
         label: string.new(),
         gfm: dialect == Gfm,
+        heavy: false,
+        columns: list.new(),
+        mark: list.new(),
     )
     // A leading byte order mark is not content.
     let mut begin: u64 = if starts(data, 0, string.as_bytes("\u{feff}")) {
@@ -3171,11 +3396,13 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         open: 0,
         scanned: 0,
         label: replace(mut p.label, string.new()),
+        mark: replace(mut p.mark, list.new()),
         special: take special,
         has_ticks: false,
         has_refs: p.has_refs,
-        wiki: dialect == Wiki || dialect == Gfm,
+        wiki: dialect == Wiki,
         gfm: dialect == Gfm,
+        cell: false,
         at: 0,
         top: 0,
         base: 0,
@@ -3201,21 +3428,13 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             }
         }
         let n = list.len(nodes)
-        let task = if dialect == Gfm && blk.kind == 5 {
-            task_prefix(p.blocks, p.text, id)
-        } else {
-            None
-        }
         let kind: Kind = match blk.kind {
             0 => Document,
             1 => Paragraph,
             2 => Heading(wide(blk.number), Span(start: wide(blk.start), end: length)),
             3 => BlockQuote,
             4 => ListBlock(blk.flag, wide(blk.number), blk.tight),
-            5 => match task {
-                Some(checked) => Item(checked),
-                None => Item(false),
-            },
+            5 => Item(blk.html == 2),
             9 => Table,
             10 => TableHead,
             11 => TableRow,
@@ -3226,13 +3445,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
                     3 => Right,
                     _ => None,
                 }
-                let row = wide(blk.parent)
-                let head = if row == 0 {
-                    0
-                } else {
-                    wide(p.blocks[row].parent)
-                }
-                if head != 0 && p.blocks[head].kind == 10 {
+                if p.blocks[wide(blk.parent)].kind == 10 {
                     TableHeaderCell(alignment)
                 } else {
                     TableCell(alignment)
@@ -3247,6 +3460,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
                     Slice(start: wide(blk.ia), end: wide(blk.ib))
                 },
             ),
+            14 => TaskListMarker(blk.html == 2),
             7 => HtmlBlock(Slice(start: wide(blk.a), end: wide(blk.b))),
             _ => ThematicBreak,
         }
@@ -3273,14 +3487,14 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             Node(kind, span: Span(start: wide(blk.start), end: wide(blk.end)), first: 0, next: 0),
         )
         list.push(mut stack, Frame(id, node: n, tail: 0))
-        if let Some(checked) = task {
+        if (blk.kind == 1 || blk.kind == 2) && blk.html != 0 {
             let marker = list.len(nodes)
             attach(mut nodes, mut stack, marker)
             list.push(
                 mut nodes,
                 Node(
-                    kind: TaskListMarker(checked),
-                    span: Span(start: wide(blk.start), end: wide(blk.start) + 3),
+                    kind: TaskListMarker(blk.html == 2),
+                    span: Span(start: wide(blk.ia), end: wide(blk.ia) + 3),
                     first: 0,
                     next: 0,
                 ),
@@ -3289,29 +3503,27 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         if blk.kind != 1 && blk.kind != 2 && blk.kind != 12 {
             continue
         }
-        let (mut lo, hi) = trim_range(p.text, wide(blk.a), wide(blk.b))
-        if dialect == Gfm && blk.kind == 1 {
-            let parent = wide(blk.parent)
-            if let Some(_) = task_prefix(p.blocks, p.text, parent) {
-                lo += 4
-            }
-        }
+        let (lo, hi) = trim_range(p.text, wide(blk.a), wide(blk.b))
         if lo == hi {
             continue
         }
         let s = list.slice(p.text, lo, hi)
         let subject = hi - lo
         ip.base = lo
+        ip.cell = blk.kind == 12
         ip.seg_lo = wide(blk.seg)
         ip.seg_hi = wide(blk.seg) + wide(blk.segs)
         ip.seg = ip.seg_lo
-        let prior_gfm = ip.gfm
-        if blk.kind == 12 {
-            ip.gfm = true
-        }
         let (whole_start, whole_end) = origin(s, p.segs, mut ip, 0, subject)
         if blk.kind == 1 {
-            nodes[n].span = Span(start: whole_start, end: whole_end)
+            nodes[n].span = Span(
+                start: if blk.html != 0 {
+                    wide(blk.ia)
+                } else {
+                    whole_start
+                },
+                end: whole_end,
+            )
         }
         // A literal run needs neither a delimiter stack nor bracket bookkeeping.
         let first = next_special(s, ip.special, 0)
@@ -3320,7 +3532,8 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
                 return Error(Nesting)
             }
             admit(mut budget, 1)?
-            nodes[n].first = n + 1
+            let at = list.len(nodes)
+            attach(mut nodes, mut stack, at)
             list.push(
                 mut nodes,
                 Node(
@@ -3334,7 +3547,6 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         }
         let runs = special_runs(s, ip.special, first)
         parse_inlines(mut budget, mut ip, runs, s, p.segs, p.refs, p.footnotes)?
-        ip.gfm = prior_gfm
         let _ = list.try_reserve(mut nodes, list.len(ip.nodes))
         let mut cur = wide(ip.nodes[0].next)
         let top = wide(blk.depth) + 1
@@ -3388,7 +3600,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
     let mut text = replace(mut p.text, list.new())
     list.append(mut text, ip.extra)
     match string.from_utf8(take text) {
-        Ok(valid) => Ok(Tree(nodes: take nodes, text: take valid)),
+        Ok(valid) => Ok(Tree(dialect, nodes: take nodes, text: take valid)),
         Error(_) => fail("invalid Markdown parser UTF-8"),
     }
 }
@@ -3504,14 +3716,13 @@ fn event_open(mut out: List[Event], kind: Kind) {
     match kind {
         Text(slice) => list.push(mut out, Text(slice)),
         Code(slice) => list.push(mut out, Code(slice)),
-        HtmlInline(slice) => list.push(mut out, Html(slice)),
-        HtmlBlock(slice) => list.push(mut out, Html(slice)),
+        HtmlInline(slice) => list.push(mut out, HtmlInline(slice)),
+        HtmlBlock(slice) => list.push(mut out, HtmlBlock(slice)),
         SoftBreak => list.push(mut out, SoftBreak),
         HardBreak => list.push(mut out, HardBreak),
         ThematicBreak => list.push(mut out, Rule),
         TaskListMarker(checked) => list.push(mut out, TaskListMarker(checked)),
         FootnoteReference(slice) => list.push(mut out, FootnoteReference(slice)),
-        FootnoteDefinition(slice) => list.push(mut out, FootnoteDefinition(slice)),
         Document
             | Paragraph
             | Heading(_, _)
@@ -3523,6 +3734,7 @@ fn event_open(mut out: List[Event], kind: Kind) {
             | TableRow
             | TableCell(_)
             | TableHeaderCell(_)
+            | FootnoteDefinition(_)
             | CodeBlock(_, _)
             | Emphasis
             | Strong
@@ -3543,8 +3755,7 @@ fn event_close(mut out: List[Event], kind: Kind) {
             | HardBreak
             | ThematicBreak
             | TaskListMarker(_)
-            | FootnoteReference(_)
-            | FootnoteDefinition(_) => {},
+            | FootnoteReference(_) => {},
         Document
             | Paragraph
             | Heading(_, _)
@@ -3556,6 +3767,7 @@ fn event_close(mut out: List[Event], kind: Kind) {
             | TableRow
             | TableCell(_)
             | TableHeaderCell(_)
+            | FootnoteDefinition(_)
             | CodeBlock(_, _)
             | Emphasis
             | Strong
@@ -3799,7 +4011,7 @@ fn inline_link(mut ip: Ip, s: Bytes, at: u64) -> Option[(u64, u64, u64, u64, u64
     }
     let base = ip.base
     let raw = unescape(list.slice(s, 0, stop), base, start, mut ip.extra, true)
-    let (da, db) = normalize_uri(s, base, raw, mut ip.extra)
+    let (da, db) = normalize_uri(s, base, raw, mut ip.extra, ip.gfm)
     let (ta, tb) = unescape(list.slice(s, 0, title_end), base, title_start, mut ip.extra, true)
     Some((da, db, ta, tb, next + 1))
 }
