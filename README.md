@@ -89,6 +89,13 @@ Raw HTML is kept or dropped by the `RawHtml` policy, not by GFM's tag filter.
 and `End`, while text, code, HTML and line breaks emit leaf events. A leaf's `Slice`
 indexes `tree.text`, so the event stream does not allocate copies of content.
 
+`markdown.each_event(source, dialect, budget, visit)` parses and gives `visit` the same events
+in the same order without building a tree. `visit` is a
+`scoped fn(Bytes, markdown.Event, markdown.Span)`: the text that the event's slices index, the
+event, and its source span. The text is lent for the call only. Inlines are parsed as the walk
+reaches them, so `visit` can have had events before the result is `Error(WorkItems)` or
+`Error(Nesting)`.
+
 A byte order mark at the start of the source is skipped.
 
 ## Limits
@@ -113,6 +120,10 @@ all 652 spec examples render to the spec's HTML byte for byte. It builds no `Str
 is escaped straight into `out`. A wikilink renders as its label text, since the renderer
 cannot know where a target lives.
 
+`markdown.html(mut out, source, dialect, budget, policy)` parses and renders in one call,
+without a tree. It appends the same HTML, and returns `Result[(), markdown.ParseLimit]`. Use it
+when you need only the HTML, and `parse` with `render` when you also read or change the tree.
+
 `policy` is a `markdown.RawHtml` and has no default:
 
 | Policy | Raw HTML blocks and inline tags | Link and image destinations |
@@ -125,7 +136,7 @@ text: its output can hold any element, any attribute and script.
 
 ### What `Omit` guarantees
 
-For any input, the output of `render` under `Omit` holds:
+For any input, the output of `render` and `html` under `Omit` holds:
 
 - only the elements `p`, `h1` to `h6`, `blockquote`, `ul`, `ol`, `li`, `pre`, `code`, `hr`,
   `br`, `a`, `img`, `em` and `strong`, and for a `Gfm` tree `del`, `table`, `thead`, `tbody`,
@@ -198,6 +209,9 @@ renders the document as HTML.
 12. The event stream opens and closes every container around its leaves in source order.
 13. Repeated GFM delimiters parse within 64 work items per source byte, or refuse with
     `Nesting`.
+
+Laws 1, 3, 8, 9 and 11 also hold `each_event` to the events of the tree and `html` to the HTML of
+`render`, and law 5 holds `html` to `render` and to the refusals of `parse`.
 
 ## License
 

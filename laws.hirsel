@@ -33,7 +33,22 @@ fn renders(source: String, dialect: markdown.Dialect, html: String) -> bool {
     if let Error(_) = markdown.render(mut out, tree, Trusted) {
         return false
     }
-    out == string.as_bytes(html)
+    let mut events: List[markdown.Event] = list.new()
+    let walked = markdown.each_event(
+        source,
+        dialect,
+        test_budget(),
+        scoped fn(_text: Bytes, event: markdown.Event, _span: markdown.Span) {
+            list.push(mut events, event)
+        },
+    )
+    let mut streamed: Bytes = list.new()
+    let written = markdown.html(mut streamed, source, dialect, test_budget(), Trusted)
+    walked == Ok(())
+        && events == markdown.events(tree)
+        && written == Ok(())
+        && streamed == out
+        && out == string.as_bytes(html)
 }
 
 fn slice_is(source: String, span: markdown.Span, expected: String) -> bool {
@@ -926,12 +941,23 @@ fn omit_is_safe(html: Bytes) -> Result[(), String] {
 }
 
 fn safe_in(source: String, dialect: markdown.Dialect) -> Result[(), String] {
-    let Ok(tree) = markdown.parse(source, dialect, test_budget()) else {
-        return Ok(())
+    let mut streamed: Bytes = list.new()
+    let written = markdown.html(mut streamed, source, dialect, test_budget(), Omit)
+    let tree = match markdown.parse(source, dialect, test_budget()) {
+        Ok(tree) => take tree,
+        Error(refused) => {
+            if written != Error(refused) || list.len(streamed) != 0 {
+                return Error("html does not refuse what parse refuses")
+            }
+            return Ok(())
+        },
     }
     let mut out: Bytes = list.new()
     if let Error(_) = markdown.render(mut out, tree, Omit) {
         return Error("a parsed tree was refused")
+    }
+    if written != Ok(()) || streamed != out {
+        return Error("html differs from parse and render")
     }
     omit_is_safe(out)
 }

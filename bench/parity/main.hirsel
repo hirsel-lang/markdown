@@ -292,15 +292,50 @@ fn trace(tree: markdown.Tree) -> Bytes {
     take out
 }
 
-fn parsed(source: String) -> markdown.Tree {
+// The bytes of content an event holds, so that the benchmark reads each one.
+fn content(event: markdown.Event) -> u64 {
+    if let Start(CodeBlock(at, _)) = event {
+        return at.end - at.start
+    }
+    match event {
+        Text(at) => at.end - at.start,
+        Code(at) => at.end - at.start,
+        HtmlInline(at) => at.end - at.start,
+        HtmlBlock(at) => at.end - at.start,
+        FootnoteReference(at) => at.end - at.start,
+        Start(_) | End(_) | SoftBreak | HardBreak | Rule | TaskListMarker(_) => 0,
+    }
+}
+
+// Whether parsing without a tree gives the tree's events and HTML.
+fn streams_alike(source: String, tree: markdown.Tree, html: Bytes) -> bool {
+    let mut stream: List[markdown.Event] = list.new()
+    result
+        .unwrap(markdown.each_event(
+        source,
+        tree.dialect,
+        limits(source),
+        scoped fn(_text: Bytes, event: markdown.Event, _span: markdown.Span) {
+            list.push(mut stream, event)
+        },
+    ))
+    let mut rendered: Bytes = list.new()
+    result.unwrap(markdown.render(mut rendered, tree, Trusted))
+    stream == markdown.events(tree) && rendered == html
+}
+
+fn limits(source: String) -> markdown.ParseBudget {
     let n = string.byte_len(source)
-    let budget = markdown.ParseBudget(source_bytes: n, work_items: 4096 + 64 * n, nesting: 128)
-    result.unwrap(markdown.parse(source, Gfm, budget))
+    markdown.ParseBudget(source_bytes: n, work_items: 4096 + 64 * n, nesting: 128)
+}
+
+fn parsed(source: String) -> markdown.Tree {
+    result.unwrap(markdown.parse(source, Gfm, limits(source)))
 }
 
 fn page(source: String) -> Bytes {
     let mut html: Bytes = list.new()
-    result.unwrap(markdown.render(mut html, parsed(source), Trusted))
+    result.unwrap(markdown.html(mut html, source, Gfm, limits(source), Trusted))
     take html
 }
 
@@ -331,7 +366,11 @@ pub fn main(d: Dir, argv: Args, out: Stdout, clock: Clock) -> Result[(), String]
         let mut all_events: Bytes = list.new()
         for k in 0u64 .. list.len(docs) {
             let html = page(docs[k])
-            let events = trace(parsed(docs[k]))
+            let tree = parsed(docs[k])
+            if !streams_alike(docs[k], tree, html) {
+                return Error("the tree and the stream of \(files[k]) differ")
+            }
+            let events = trace(tree)
             say(out, "@@ \(files[k]) \(list.len(html)) \(list.len(events))\n")
             result.unwrap(stdout.write_bytes(out, html))
             result.unwrap(stdout.write_bytes(out, events))
@@ -352,19 +391,32 @@ pub fn main(d: Dir, argv: Args, out: Stdout, clock: Clock) -> Result[(), String]
         }
     } else {
         let mut count = 0u64
+        let mut held = 0u64
         for _ in 0u64 .. rounds {
             for doc in docs {
-                let tree = parsed(doc)
                 if mode == "--bench-parse" {
-                    count += list.len(markdown.events(tree))
+                    result
+                        .unwrap(markdown.each_event(
+                        doc,
+                        Gfm,
+                        limits(doc),
+                        scoped fn(_text: Bytes, event: markdown.Event, _span: markdown.Span) {
+                            count += 1
+                            held += content(event)
+                        },
+                    ))
+                } else if mode == "--bench-events" {
+                    count += list.len(markdown.events(parsed(doc)))
+                } else if mode == "--bench-tree" {
+                    count += list.len(parsed(doc).nodes)
                 } else {
-                    count += list.len(tree.nodes)
+                    return Error("unknown mode \(mode)")
                 }
             }
         }
         let ns = host.mono_ns(clock) - start
         say(
-            out, "{\"engine\":\"hirsel\",\"mode\":\"\(mode)\",\"rounds\":\(rounds),\"ns\":\(ns),\"events\":\(count)}\n",
+            out, "{\"engine\":\"hirsel\",\"mode\":\"\(mode)\",\"rounds\":\(rounds),\"ns\":\(ns),\"events\":\(count),\"content\":\(held)}\n",
         )
         return Ok(())
     }

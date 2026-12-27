@@ -5,6 +5,18 @@ use std::hint::black_box;
 use std::io::Write;
 use std::time::Instant;
 
+// The bytes of content an event holds, so that the benchmark reads each one.
+fn content(event: &Event) -> u64 {
+    match event {
+        Event::Text(s)
+        | Event::Code(s)
+        | Event::Html(s)
+        | Event::InlineHtml(s)
+        | Event::FootnoteReference(s) => s.len() as u64,
+        _ => 0,
+    }
+}
+
 fn options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
@@ -203,16 +215,18 @@ fn main() {
         "--bench-parse" => {
             let start = Instant::now();
             let mut events = 0u64;
+            let mut held = 0u64;
             for _ in 0..rounds {
                 for doc in &docs {
                     for event in Parser::new_ext(doc, options()) {
                         black_box(&event);
                         events += 1;
+                        held += content(&event);
                     }
                 }
             }
             let ns = start.elapsed().as_nanos();
-            writeln!(out, "{{\"engine\":\"pulldown\",\"mode\":\"parse\",\"rounds\":{rounds},\"ns\":{ns},\"events\":{events}}}").unwrap();
+            writeln!(out, "{{\"engine\":\"pulldown\",\"mode\":\"parse\",\"rounds\":{rounds},\"ns\":{ns},\"events\":{events},\"content\":{held}}}").unwrap();
         }
         "--bench-html" => {
             let mut pages: Vec<String> = Vec::new();

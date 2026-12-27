@@ -33,11 +33,17 @@ workspace around it, and Hirsel refuses to read such a lock in place.
 (`f17d98ae9e7ef9c3be601fcb1c9fbd536d3cb873`) and times both. `main.hirsel` and `peer.rs` have
 the same modes:
 
-- `--oracle` prints each document's HTML and events, then the SHA-256 of all of them.
-- `--bench-parse` times parsing and reading every event.
-- `--bench-html` times parsing and rendering, and prints the SHA-256 of the HTML untimed.
+- `--oracle` prints each document's HTML and events, then the SHA-256 of all of them. The HTML is
+  from `markdown.html` and the events from `markdown.events`. It fails if `markdown.each_event`
+  or `markdown.render` gives anything else.
+- `--bench-parse` times parsing and reading every event, here through `markdown.each_event`. Both
+  sides print the number of content bytes in the events, which must be equal.
+- `--bench-html` times parsing and rendering, here through `markdown.html`, and prints the
+  SHA-256 of the HTML untimed.
 
-Both load every document before the clock starts, and run on one thread.
+Both load every document before the clock starts, and run on one thread. `main.hirsel` alone also
+has `--bench-events`, which times `markdown.parse` and `markdown.events`, and `--bench-tree`,
+which times `markdown.parse`.
 
 | Set | Documents | SHA-256 of the source | SHA-256 of the HTML |
 | --- | --- | --- | --- |
