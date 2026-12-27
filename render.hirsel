@@ -95,6 +95,68 @@ fn checked(text: Bytes, kind: Kind) -> Result[(), RenderError] {
     }
 }
 
+fn same_part(text: Bytes, left: Slice, right: Slice) -> bool {
+    let a = part(text, left)
+    let b = part(text, right)
+    list.len(a) == list.len(b) && a == b
+}
+
+// pulldown-cmark numbers a footnote by the order of its first reference. Definitions
+// without a reference use their definition order as a stable fallback.
+fn footnote_number(nodes: List[Node], text: Bytes, label: Slice) -> u64 {
+    let mut next = 1u64
+    let mut id = 0u64
+    while id < list.len(nodes) {
+        match nodes[id].kind {
+            FootnoteReference(other) => {
+                if same_part(text, other, label) {
+                    return next
+                }
+                let mut prior = false
+                for k in 0u64 .. id {
+                    if let FootnoteReference(seen) = nodes[k].kind {
+                        if same_part(text, seen, other) {
+                            prior = true
+                        }
+                    }
+                }
+                if !prior {
+                    next += 1
+                }
+            },
+            Document
+                | Paragraph
+                | Heading(_, _)
+                | BlockQuote
+                | ListBlock(_, _, _)
+                | Item(_)
+                | Table
+                | TableHead
+                | TableRow
+                | TableCell(_)
+                | TableHeaderCell(_)
+                | FootnoteDefinition(_)
+                | TaskListMarker(_)
+                | CodeBlock(_, _)
+                | HtmlBlock(_)
+                | ThematicBreak
+                | Text(_)
+                | SoftBreak
+                | HardBreak
+                | Code(_)
+                | HtmlInline(_)
+                | Emphasis
+                | Strong
+                | Strikethrough
+                | Link(_, _)
+                | Image(_, _)
+                | Wikilink(_, _) => {},
+        }
+        id += 1
+    }
+    next
+}
+
 fn push_decimal(mut out: Bytes, n: u64) {
     let mut digits: Inline[u8, 64] = [0; 64]
     let start = int.radix_digits(n, 10, mut digits)
@@ -242,6 +304,7 @@ fn open_node(
     kind: Kind,
     tight: bool,
     policy: RawHtml,
+    nodes: List[Node],
 ) -> Result[bool, RenderError] {
     match kind {
         Document => {},
@@ -331,13 +394,19 @@ fn open_node(
             list.append(mut out, string.as_bytes("<sup class=\"footnote-reference\"><a href=\"#"))
             push_escaped(mut out, part(text, label))
             list.append(mut out, string.as_bytes("\">"))
-            push_escaped(mut out, part(text, label))
+            push_decimal(mut out, footnote_number(nodes, text, label))
             list.append(mut out, string.as_bytes("</a></sup>"))
         },
-        FootnoteDefinition(_) => {},
-        Table => list.append(mut out, string.as_bytes("<table>\n")),
-        TableHead => list.append(mut out, string.as_bytes("<thead>\n")),
-        TableRow => list.append(mut out, string.as_bytes("<tr>\n")),
+        FootnoteDefinition(label) => {
+            list.append(mut out, string.as_bytes("<div class=\"footnote-definition\" id=\""))
+            push_escaped(mut out, part(text, label))
+            list.append(mut out, string.as_bytes("\"><sup class=\"footnote-definition-label\">"))
+            push_decimal(mut out, footnote_number(nodes, text, label))
+            list.append(mut out, string.as_bytes("</sup>\n"))
+        },
+        Table => list.append(mut out, string.as_bytes("<table>")),
+        TableHead => list.append(mut out, string.as_bytes("<thead>")),
+        TableRow => list.append(mut out, string.as_bytes("<tr>")),
         TableHeaderCell(alignment) => {
             list.append(mut out, string.as_bytes("<th"))
             match alignment {
@@ -412,7 +481,7 @@ fn open_node(
 }
 
 // Writes what follows the node's children.
-fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool) {
+fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool, header_row: bool) {
     match kind {
         Paragraph => {
             if !tight {
@@ -437,12 +506,18 @@ fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool) {
             }
         },
         Item(_) => list.append(mut out, string.as_bytes("</li>\n")),
-        TaskListMarker(_) | FootnoteReference(_) | FootnoteDefinition(_) => {},
-        Table => list.append(mut out, string.as_bytes("</tbody>\n</table>\n")),
-        TableHead => list.append(mut out, string.as_bytes("</thead>\n<tbody>\n")),
-        TableRow => list.append(mut out, string.as_bytes("</tr>\n")),
-        TableCell(_) => list.append(mut out, string.as_bytes("</td>\n")),
-        TableHeaderCell(_) => list.append(mut out, string.as_bytes("</th>\n")),
+        TaskListMarker(_) | FootnoteReference(_) => {},
+        FootnoteDefinition(_) => list.append(mut out, string.as_bytes("</div>\n")),
+        Table => list.append(mut out, string.as_bytes("</tbody></table>\n")),
+        TableHead => list.append(mut out, string.as_bytes("</thead><tbody>\n")),
+        TableRow => {
+            list.append(mut out, string.as_bytes("</tr>"))
+            if !header_row {
+                list.push(mut out, b'\n')
+            }
+        },
+        TableCell(_) => list.append(mut out, string.as_bytes("</td>")),
+        TableHeaderCell(_) => list.append(mut out, string.as_bytes("</th>")),
         Link(_, _) => list.append(mut out, string.as_bytes("</a>")),
         Image(_, title) => {
             list.push(mut out, b'"')
@@ -462,6 +537,74 @@ fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool) {
             | Code(_)
             | HtmlInline(_)
             | Wikilink(_, _) => {},
+    }
+}
+
+fn is_header_row(nodes: List[Node], open: List[u64], kind: Kind) -> bool {
+    match kind {
+        TableRow => {
+            if list.len(open) == 0 {
+                false
+            } else {
+                match nodes[open[list.len(open) - 1] / 2].kind {
+                    TableHead => true,
+                    Document
+                        | Paragraph
+                        | Heading(_, _)
+                        | BlockQuote
+                        | ListBlock(_, _, _)
+                        | Item(_)
+                        | Table
+                        | TableRow
+                        | TableCell(_)
+                        | TableHeaderCell(_)
+                        | FootnoteDefinition(_)
+                        | FootnoteReference(_)
+                        | TaskListMarker(_)
+                        | CodeBlock(_, _)
+                        | HtmlBlock(_)
+                        | ThematicBreak
+                        | Text(_)
+                        | SoftBreak
+                        | HardBreak
+                        | Code(_)
+                        | HtmlInline(_)
+                        | Emphasis
+                        | Strong
+                        | Strikethrough
+                        | Link(_, _)
+                        | Image(_, _)
+                        | Wikilink(_, _) => false,
+                }
+            }
+        },
+        Document
+            | Paragraph
+            | Heading(_, _)
+            | BlockQuote
+            | ListBlock(_, _, _)
+            | Item(_)
+            | Table
+            | TableHead
+            | TableCell(_)
+            | TableHeaderCell(_)
+            | FootnoteDefinition(_)
+            | FootnoteReference(_)
+            | TaskListMarker(_)
+            | CodeBlock(_, _)
+            | HtmlBlock(_)
+            | ThematicBreak
+            | Text(_)
+            | SoftBreak
+            | HardBreak
+            | Code(_)
+            | HtmlInline(_)
+            | Emphasis
+            | Strong
+            | Strikethrough
+            | Link(_, _)
+            | Image(_, _)
+            | Wikilink(_, _) => false,
     }
 }
 
@@ -488,7 +631,7 @@ fn walk(
         checked(text, node.kind)?
         if image != 0 {
             push_alt(mut out, text, node.kind, policy)
-        } else if open_node(mut out, base, text, node.kind, tight, policy)? {
+        } else if open_node(mut out, base, text, node.kind, tight, policy, nodes)? {
             image = id
         }
         let mut child_tight = false
@@ -540,9 +683,23 @@ fn walk(
             tight = child_tight
         } else {
             if image == 0 {
-                close_node(mut out, base, text, node.kind, tight)
+                close_node(
+                    mut out,
+                    base,
+                    text,
+                    node.kind,
+                    tight,
+                    is_header_row(nodes, open, node.kind),
+                )
             } else if image == id {
-                close_node(mut out, base, text, node.kind, tight)
+                close_node(
+                    mut out,
+                    base,
+                    text,
+                    node.kind,
+                    tight,
+                    is_header_row(nodes, open, node.kind),
+                )
                 image = 0
             }
             target = node.next
@@ -553,9 +710,23 @@ fn walk(
                 let parent = frame / 2
                 tight = frame % 2 == 1
                 if image == 0 {
-                    close_node(mut out, base, text, nodes[parent].kind, tight)
+                    close_node(
+                        mut out,
+                        base,
+                        text,
+                        nodes[parent].kind,
+                        tight,
+                        is_header_row(nodes, open, nodes[parent].kind),
+                    )
                 } else if image == parent {
-                    close_node(mut out, base, text, nodes[parent].kind, tight)
+                    close_node(
+                        mut out,
+                        base,
+                        text,
+                        nodes[parent].kind,
+                        tight,
+                        is_header_row(nodes, open, nodes[parent].kind),
+                    )
                     image = 0
                 }
                 target = nodes[parent].next

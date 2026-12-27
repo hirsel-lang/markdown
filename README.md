@@ -64,8 +64,7 @@ line, and its target and label are literal strings.
 
 ## GFM coverage
 
-`Gfm` currently implements strikethrough. Tables, task list items and footnotes remain
-CommonMark text and are scheduled for a later extension. By number in the
+`Gfm` implements strikethrough, tables, task list items and footnotes. By number in the
 [GFM specification](https://github.github.com/gfm/), these examples do not apply:
 
 | Extension | Examples |
@@ -76,7 +75,7 @@ CommonMark text and are scheduled for a later extension. By number in the
 | Autolinks without `<` and `>` | 621 to 631 |
 | Disallowed raw HTML | 652 (`Omit` drops all raw HTML instead) |
 
-Footnotes, smart punctuation and heading identifiers are not supported either.
+Smart punctuation and heading identifiers are not supported.
 
 ## Events
 

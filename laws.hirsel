@@ -1525,7 +1525,7 @@ fn l13_gfm_table() -> Result[(), ()] {
     }
     if out
         != string.as_bytes(
-            "<table>\n<thead>\n<tr>\n<th style=\"text-align: left;\">a</th>\n<th style=\"text-align: right;\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td style=\"text-align: left;\">1</td>\n<td style=\"text-align: right;\">2</td>\n</tr>\n</tbody>\n</table>\n",
+            "<table><thead><tr><th style=\"text-align: left;\">a</th><th style=\"text-align: right;\">b</th></tr></thead><tbody>\n<tr><td style=\"text-align: left;\">1</td><td style=\"text-align: right;\">2</td></tr>\n</tbody></table>\n",
         ) {
         let Ok(actual) = string.from_utf8(take out) else {
             fail("GFM table output was not UTF-8")
@@ -1533,6 +1533,28 @@ fn l13_gfm_table() -> Result[(), ()] {
         let mut report = string.from("GFM table output differed: ")
         string.push(mut report, take actual)
         fail(take report)
+    }
+    Ok(())
+}
+
+@test
+fn l14_gfm_inline_table_and_footnotes() -> Result[(), ()] {
+    let source =
+        "| head | cell |\n| --- | --- |\n| [x](u) **bold** ~~del~~ `code` &amp; | escaped \\| <em>html</em> |\n\nA[^note].\n\n[^note]: foot *text*.\n"
+    let Ok(tree) = markdown.parse(source, Gfm, test_budget()) else {
+        fail("GFM inline table and footnote source did not parse")
+    }
+    let mut out: Bytes = list.new()
+    if let Error(_) = markdown.render(mut out, tree, Trusted) {
+        fail("GFM inline table and footnote source did not render")
+    }
+    let expected =
+        "<table><thead><tr><th>head</th><th>cell</th></tr></thead><tbody>\n<tr><td><a href=\"u\">x</a> <strong>bold</strong> <del>del</del> <code>code</code> &amp;</td><td>escaped | <em>html</em></td></tr>\n</tbody></table>\n<p>A<sup class=\"footnote-reference\"><a href=\"#note\">1</a></sup>.</p>\n<div class=\"footnote-definition\" id=\"note\"><sup class=\"footnote-definition-label\">1</sup>\n<p>foot <em>text</em>.</p>\n</div>\n"
+    if out != string.as_bytes(expected) {
+        let Ok(actual) = string.from_utf8(take out) else {
+            fail("GFM inline table and footnote output was not UTF-8")
+        }
+        fail("GFM inline table and footnote output differed: \(actual)")
     }
     Ok(())
 }

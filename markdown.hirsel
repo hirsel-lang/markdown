@@ -208,6 +208,7 @@ type Parser {
     closed: bool,
     line_number: u64,
     refs: Map[String, Reference],
+    footnotes: Map[String, bool],
     has_refs: bool,
     label: String,
     gfm: bool,
@@ -250,6 +251,12 @@ fn byte(s: Bytes, at: u64) -> u8 {
 
 fn size(s: Bytes) -> u64 {
     list.len(s)
+}
+
+fn bytes_to_string(raw: Bytes) -> String {
+    let mut raw_copy: Bytes = list.new()
+    list.append(mut raw_copy, raw)
+    result.unwrap(string.from_utf8(take raw_copy))
 }
 
 fn space(c: u8) -> bool {
@@ -490,6 +497,32 @@ fn table_cell(
     Ok(())
 }
 
+// A pipe preceded by an odd number of backslashes is escaped in a GFM table.
+// The backslashes stay in the cell so the inline parser can decode `\|` to `|`.
+fn table_pipe(line: Bytes, at: u64) -> bool {
+    if line[at] != b'|' {
+        return false
+    }
+    let mut backslashes: u64 = 0
+    let mut k = at
+    while k > 0 && line[k - 1] == b'\\' {
+        backslashes += 1
+        k -= 1
+    }
+    backslashes % 2 == 0
+}
+
+fn table_has_pipe(line: Bytes, a: u64, b: u64) -> bool {
+    let mut at = a
+    while at < b {
+        if table_pipe(line, at) {
+            return true
+        }
+        at += 1
+    }
+    false
+}
+
 fn table_parts(line: Bytes, a: u64, b: u64, mut out: List[(u64, u64)]) {
     let mut at = a
     if at < b && line[at] == b'|' {
@@ -500,7 +533,7 @@ fn table_parts(line: Bytes, a: u64, b: u64, mut out: List[(u64, u64)]) {
         if start == b {
             break
         }
-        while at < b && line[at] != b'|' {
+        while at < b && !table_pipe(line, at) {
             at += 1
         }
         list.push(mut out, (start, at))
@@ -520,7 +553,7 @@ fn start_table(
     if !p.gfm
         || p.blocks[paragraph].kind != 1
         || p.blocks[paragraph].segs != 1
-        || !contains(list.slice(line, p.nonspace, size(line)), b"|") {
+        || !table_has_pipe(line, p.nonspace, size(line)) {
         return Ok(false)
     }
     let header_a = wide(p.blocks[paragraph].a)
@@ -626,6 +659,8 @@ fn extend_blocks(mut p: Parser, line: Bytes, id: u64) -> () {
 fn can_contain(tag: u8, child: u8) -> bool {
     if tag == 4 {
         child == 5
+    } else if tag == 13 {
+        child != 5
     } else {
         (tag == 0 || tag == 3 || tag == 5) && child != 5
     }
@@ -1093,6 +1128,29 @@ fn list_marker(s: Bytes, paragraph: bool) -> Option[(u64, u8, u64, bool)] {
     Some((n, byte(s, n - 1), start, ordered))
 }
 
+// Returns the label range and the byte after a GFM footnote definition marker.
+fn footnote_definition(s: Bytes, at: u64) -> Option[(u64, u64, u64)] {
+    if byte(s, at) != b'[' || byte(s, at + 1) != b'^' {
+        return None
+    }
+    let start = at + 2
+    let mut i = start
+    while i < size(s) && s[i] != b']' {
+        if whitespace(s[i]) || s[i] == b'[' {
+            return None
+        }
+        i += 1
+    }
+    if i == start || i >= size(s) || byte(s, i + 1) != b':' {
+        return None
+    }
+    let mut after = i + 2
+    if space(byte(s, after)) {
+        after += 1
+    }
+    Some((start, i, after))
+}
+
 fn continue_block(
     mut budget: ParseState,
     mut p: Parser,
@@ -1180,6 +1238,17 @@ fn continue_block(
             },
         )
     }
+    if tag == 13 {
+        if p.indent >= 4 {
+            advance(mut p, line, 4, true)
+            return Ok(0)
+        }
+        if p.blank {
+            advance_nonspace(mut p)
+            return Ok(0)
+        }
+        return Ok(1)
+    }
     Ok(1)
 }
 
@@ -1192,6 +1261,34 @@ fn start_block(
     let from = p.nonspace
     let length = size(line)
     let c = byte(line, from)
+    if p.gfm && container == 0 {
+        if let Some((label_start, label_end, content_start)) = footnote_definition(line, from) {
+            close_unmatched(mut budget, mut p)?
+            let id = add_block(mut budget, mut p, line, 13)?
+            let label_at = list.len(p.text)
+            list.append(mut p.text, list.slice(line, label_start, label_end))
+            p.blocks[id].ia = thin(label_at)
+            p.blocks[id].ib = thin(list.len(p.text))
+            map.insert(
+                mut p.footnotes,
+                bytes_to_string(list.slice(line, label_start, label_end)),
+                true,
+            )
+            p.blocks[id].a = thin(list.len(p.text))
+            p.blocks[id].b = p.blocks[id].a
+            p.blocks[id].seg = thin(list.len(p.segs))
+            advance_nonspace(mut p)
+            advance(mut p, line, content_start - from, false)
+            let para = add_block(mut budget, mut p, line, 1)?
+            p.blocks[para].start = thin(p.ls + content_start)
+            if content_start < length {
+                add_line(mut budget, mut p, line)?
+            }
+            p.tip = id
+            p.offset = length
+            return Ok(2)
+        }
+    }
     if p.gfm && p.blocks[container].kind == 1 {
         if start_table(mut budget, mut p, line, container)? {
             return Ok(2)
@@ -2456,20 +2553,13 @@ fn special_mask(chunk: Simd[u8, 16]) -> u64 {
 fn special_runs(s: Bytes, special: Bytes, at: u64) -> u64 {
     let n = size(s)
     let mut runs: u64 = 0
-    let mut before: u64 = 0
     let mut i = at
-    while n - i >= 16 {
-        let chunk: Simd[u8, 16] = list.lanes(s, i)
-        let found = special_mask(chunk)
-        if found != 0 {
-            runs += int.widen(int.count_ones(found & ~(found << 1 | before)))
-        }
-        before = found >> 15
-        i += 16
-    }
+    let mut before = false
     while i < n {
-        let here: u64 = int.widen(special[int.widen(s[i])])
-        runs += here & ~before
+        let here = special[int.widen(s[i])] != 0
+        if here && !before {
+            runs += 1
+        }
         before = here
         i += 1
     }
@@ -2480,15 +2570,6 @@ fn special_runs(s: Bytes, special: Bytes, at: u64) -> u64 {
 fn next_special(s: Bytes, special: Bytes, at: u64) -> u64 {
     let n = size(s)
     let mut i = at
-    while n - i >= 16 {
-        let chunk: Simd[u8, 16] = list.lanes(s, i)
-        let found = special_mask(chunk)
-        if found != 0 {
-            let offset: u64 = int.widen(int.trailing_zeros(found))
-            return i + offset
-        }
-        i += 16
-    }
     while i < n && special[int.widen(s[i])] == 0 {
         i += 1
     }
@@ -2503,6 +2584,7 @@ fn parse_inlines(
     s: Bytes,
     segs: List[Seg],
     refs: Map[String, Reference],
+    footnotes: Map[String, bool],
 ) -> Result[(), ParseLimit] {
     let length = size(s)
     list.clear(mut ip.nodes)
@@ -2680,6 +2762,29 @@ fn parse_inlines(
             }
         }
         if c == 91 || c == 33 && byte(s, start + 1) == 91 {
+            if c == 91 && ip.gfm && byte(s, start + 1) == b'^' {
+                let mut end = start + 2
+                while end < length && s[end] != b']' {
+                    end += 1
+                }
+                if end > start + 2 && end < length {
+                    let mut valid = true
+                    for k in start + 2 .. end {
+                        if whitespace(s[k]) || s[k] == b'[' {
+                            valid = false
+                        }
+                    }
+                    let label = list.slice(s, start + 2, end)
+                    if valid && map.contains(footnotes, bytes_to_string(label)) {
+                        let at = EXTRA + list.len(ip.extra)
+                        list.append(mut ip.extra, label)
+                        let extent = origin(s, segs, mut ip, start, end + 1)
+                        let _ = inode(mut budget, mut ip, 20, at, at + size(label), extent)?
+                        ip.at = end + 1
+                        continue
+                    }
+                }
+            }
             let image = c == 33
             ip.at += if image {
                 2
@@ -2879,6 +2984,9 @@ fn table_alignment(line: Bytes, a: u64, b: u64) -> TableAlignment {
 }
 
 fn inline_kind(n: Inode, targets: List[Target], content: u64) -> Kind {
+    if n.kind == 20 {
+        return FootnoteReference(text_slice(n.a, n.b, content))
+    }
     if n.kind == 19 {
         return Strikethrough
     }
@@ -2962,6 +3070,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         closed: true,
         line_number: 0,
         refs: map.new(),
+        footnotes: map.new(),
         has_refs: false,
         label: string.new(),
         gfm: dialect == Gfm,
@@ -3129,6 +3238,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
                     TableCell(alignment)
                 }
             },
+            13 => FootnoteDefinition(Slice(start: wide(blk.ia), end: wide(blk.ib))),
             6 => CodeBlock(
                 Slice(start: wide(blk.a), end: wide(blk.b)),
                 if blk.decoded {
@@ -3195,6 +3305,10 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         ip.seg_lo = wide(blk.seg)
         ip.seg_hi = wide(blk.seg) + wide(blk.segs)
         ip.seg = ip.seg_lo
+        let prior_gfm = ip.gfm
+        if blk.kind == 12 {
+            ip.gfm = true
+        }
         let (whole_start, whole_end) = origin(s, p.segs, mut ip, 0, subject)
         if blk.kind == 1 {
             nodes[n].span = Span(start: whole_start, end: whole_end)
@@ -3219,7 +3333,8 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             continue
         }
         let runs = special_runs(s, ip.special, first)
-        parse_inlines(mut budget, mut ip, runs, s, p.segs, p.refs)?
+        parse_inlines(mut budget, mut ip, runs, s, p.segs, p.refs, p.footnotes)?
+        ip.gfm = prior_gfm
         let _ = list.try_reserve(mut nodes, list.len(ip.nodes))
         let mut cur = wide(ip.nodes[0].next)
         let top = wide(blk.depth) + 1
