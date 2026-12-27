@@ -31,7 +31,15 @@ pub type Kind: key =
     | Heading(u64, Span)
     | BlockQuote
     | ListBlock(bool, u64, bool)
-    | Item
+    | Item(bool)
+    | Table
+    | TableHead
+    | TableRow
+    | TableCell(TableAlignment)
+    | TableHeaderCell(TableAlignment)
+    | FootnoteDefinition(Slice)
+    | FootnoteReference(Slice)
+    | TaskListMarker(bool)
     | CodeBlock(Slice, Slice)
     | HtmlBlock(Slice)
     | ThematicBreak
@@ -46,6 +54,8 @@ pub type Kind: key =
     | Link(Slice, Slice)
     | Image(Slice, Slice)
     | Wikilink(Span, Span)
+
+pub type TableAlignment: key = None | Left | Center | Right
 
 pub type Node: key {
     kind: Kind,
@@ -66,6 +76,9 @@ pub type Event: key =
     | SoftBreak
     | HardBreak
     | Rule
+    | TaskListMarker(bool)
+    | FootnoteReference(Slice)
+    | FootnoteDefinition(Slice)
 
 type EventFrame {
     id: u64,
@@ -197,6 +210,7 @@ type Parser {
     refs: Map[String, Reference],
     has_refs: bool,
     label: String,
+    gfm: bool,
 }
 
 fn block(tag: u8) -> Block {
@@ -445,6 +459,153 @@ fn add_line(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(), Pa
     p.blocks[tip].segs += 1
     p.blocks[tip].b = thin(list.len(p.text))
     extend_blocks(mut p, line, tip)
+    Ok(())
+}
+
+fn table_cell(
+    mut budget: ParseState,
+    mut p: Parser,
+    parent: u64,
+    raw: Bytes,
+    a: u64,
+    b: u64,
+    source: u64,
+    alignment: u8,
+) -> Result[(), ParseLimit] {
+    let id = new_child(mut budget, mut p, parent, 12)?
+    let (lo, hi) = trim_range(raw, a, b)
+    let at = list.len(p.text)
+    list.append(mut p.text, list.slice(raw, lo, hi))
+    list.push(mut p.text, 10u8)
+    list.push(
+        mut p.segs,
+        Seg(at: thin(at), src: thin(source + lo), pad: 0, term: thin(source + hi)),
+    )
+    p.blocks[id].a = thin(at)
+    p.blocks[id].b = thin(list.len(p.text))
+    p.blocks[id].segs = 1
+    p.blocks[id].html = alignment
+    p.blocks[id].start = thin(source + lo)
+    p.blocks[id].end = thin(source + hi)
+    Ok(())
+}
+
+fn table_parts(line: Bytes, a: u64, b: u64, mut out: List[(u64, u64)]) {
+    let mut at = a
+    if at < b && line[at] == b'|' {
+        at += 1
+    }
+    while at <= b {
+        let start = at
+        if start == b {
+            break
+        }
+        while at < b && line[at] != b'|' {
+            at += 1
+        }
+        list.push(mut out, (start, at))
+        if at == b {
+            break
+        }
+        at += 1
+    }
+}
+
+fn start_table(
+    mut budget: ParseState,
+    mut p: Parser,
+    line: Bytes,
+    paragraph: u64,
+) -> Result[bool, ParseLimit] {
+    if !p.gfm
+        || p.blocks[paragraph].kind != 1
+        || p.blocks[paragraph].segs != 1
+        || !contains(list.slice(line, p.nonspace, size(line)), b"|") {
+        return Ok(false)
+    }
+    let header_a = wide(p.blocks[paragraph].a)
+    let header_b = wide(p.blocks[paragraph].b) - 1
+    if header_b <= header_a {
+        return Ok(false)
+    }
+    let mut header: Bytes = list.new()
+    list.append(mut header, list.slice(p.text, header_a, header_b))
+    if !table_separator(line, p.nonspace, size(line)) {
+        return Ok(false)
+    }
+    let mut hs: List[(u64, u64)] = list.new()
+    let mut ds: List[(u64, u64)] = list.new()
+    table_parts(header, 0, size(header), mut hs)
+    table_parts(line, p.nonspace, size(line), mut ds)
+    if list.len(hs) == 0 {
+        return Ok(false)
+    }
+    p.blocks[paragraph].kind = 9
+    p.blocks[paragraph].flag = false
+    let head = new_child(mut budget, mut p, paragraph, 10)?
+    let row = new_child(mut budget, mut p, head, 11)?
+    let source = wide(p.segs[wide(p.blocks[paragraph].seg)].src)
+    let mut k = 0u64
+    while k < list.len(hs) {
+        let (a, b) = hs[k]
+        let align = if k < list.len(ds) {
+            let (da, db) = ds[k]
+            match table_alignment(line, da, db) {
+                None => 0u8,
+                Left => 1u8,
+                Center => 2u8,
+                Right => 3u8,
+            }
+        } else {
+            0u8
+        }
+        table_cell(mut budget, mut p, row, header, a, b, source, align)?
+        k += 1
+    }
+    p.blocks[row].open = false
+    p.blocks[head].open = false
+    p.offset = size(line)
+    Ok(true)
+}
+
+fn add_table_row(
+    mut budget: ParseState,
+    mut p: Parser,
+    table: u64,
+    line: Bytes,
+) -> Result[(), ParseLimit] {
+    let mut cells: List[(u64, u64)] = list.new()
+    table_parts(line, p.nonspace, size(line), mut cells)
+    if list.len(cells) == 0 {
+        return Ok(())
+    }
+    let row = new_child(mut budget, mut p, table, 11)?
+    let head = wide(p.blocks[table].first)
+    let header_row = if head == 0 {
+        0
+    } else {
+        wide(p.blocks[head].first)
+    }
+    let mut k = 0u64
+    while k < list.len(cells) {
+        let (a, b) = cells[k]
+        let mut align = 0u8
+        if header_row != 0 {
+            let mut cell = wide(p.blocks[header_row].first)
+            let mut i = 0u64
+            while cell != 0 && i < k {
+                cell = wide(p.blocks[cell].next);
+                i += 1
+            }
+            if cell != 0 {
+                align = p.blocks[cell].html
+            }
+        }
+        table_cell(mut budget, mut p, row, line, a, b, p.ls, align)?
+        k += 1
+    }
+    p.blocks[row].start = thin(p.ls)
+    p.blocks[row].end = thin(p.term)
     Ok(())
 }
 
@@ -967,6 +1128,15 @@ fn continue_block(
     if tag == 2 || tag == 8 {
         return Ok(1)
     }
+    if tag == 9 {
+        return Ok(
+            if p.blank || !contains(list.slice(line, p.nonspace, size(line)), b"|") {
+                1
+            } else {
+                0
+            },
+        )
+    }
     if tag == 6 {
         if wide(p.blocks[id].fence) != 0 {
             let n = run(line, p.nonspace, p.blocks[id].marker)
@@ -1022,6 +1192,11 @@ fn start_block(
     let from = p.nonspace
     let length = size(line)
     let c = byte(line, from)
+    if p.gfm && p.blocks[container].kind == 1 {
+        if start_table(mut budget, mut p, line, container)? {
+            return Ok(2)
+        }
+    }
     if p.indent < 4 {
         if c == 62 {
             advance_nonspace(mut p)
@@ -1181,6 +1356,14 @@ fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(),
     p.offset = 0
     p.column = 0
     p.partial = false
+    if p.gfm && p.tip != 0 && p.blocks[p.tip].kind == 1 {
+        find_nonspace(mut p, line)
+        if start_table(mut budget, mut p, line, p.tip)? {
+            return Ok(())
+        }
+        p.offset = 0
+        p.column = 0
+    }
     let mut container: u64 = 0
     while wide(p.blocks[container].last) != 0 && p.blocks[wide(p.blocks[container].last)].open {
         let child = wide(p.blocks[container].last)
@@ -1196,7 +1379,9 @@ fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(),
     }
     p.closed = container == p.oldtip
     p.matched = container
-    let mut leaf = p.blocks[container].kind == 6 || p.blocks[container].kind == 7
+    let mut leaf = p.blocks[container].kind == 6
+        || p.blocks[container].kind == 7
+        || p.blocks[container].kind == 9
     while !leaf {
         find_nonspace(mut p, line)
         let res = start_block(mut budget, mut p, line, container)?
@@ -1208,7 +1393,17 @@ fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(),
         leaf = res == 2
     }
     if !p.closed && !p.blank && p.blocks[p.tip].kind == 1 {
+        if start_table(mut budget, mut p, line, p.tip)? {
+            return Ok(())
+        }
         add_line(mut budget, mut p, line)?
+    } else if !p.blank && p.blocks[p.tip].kind == 9 {
+        if p.blocks[p.tip].flag {
+            p.blocks[p.tip].flag = false
+        } else {
+            add_table_row(mut budget, mut p, p.tip, line)?
+            p.offset = size(line)
+        }
     } else {
         close_unmatched(mut budget, mut p)?
         let tag = p.blocks[container].kind
@@ -1288,7 +1483,24 @@ fn unicode_punctuation(c: char) -> bool {
         Sc => true,
         Sk => true,
         So => true,
-        _ => false,
+        Lu
+            | Ll
+            | Lt
+            | Lm
+            | Lo
+            | Mn
+            | Mc
+            | Me
+            | Nd
+            | Nl
+            | No
+            | Zs
+            | Zl
+            | Zp
+            | Cc
+            | Cf
+            | Co
+            | Cn => false,
     }
 }
 
@@ -1336,7 +1548,8 @@ fn entity(s: Bytes, limit: u64, at: u64, mut out: Bytes) -> Option[u64] {
         // CommonMark numeric references replace null and invalid scalars with U+FFFD.
         let scalar = match char.from_u32(value) {
             Some(c) if c != '\u{0}' => c,
-            _ => '\u{fffd}',
+            None => '\u{fffd}',
+            Some(_) => '\u{fffd}',
         }
         push_scalar(mut out, scalar)
         return Some(end + 1)
@@ -1897,7 +2110,13 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
             continue
         }
         let marker = ip.delimiters[closer].marker
-        let marker_base: u64 = if marker == 42 { 0 } else if marker == 95 { 6 } else { 12 }
+        let marker_base: u64 = if marker == 42 {
+            0
+        } else if marker == 95 {
+            6
+        } else {
+            12
+        }
         let flanking_class: u64 = if ip.delimiters[closer].opens {
             3
         } else {
@@ -1948,7 +2167,13 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
             mut budget,
             mut ip,
             Inode(
-                kind: if marker == 126 { 19 } else if used == 1 { 14 } else { 15 },
+                kind: if marker == 126 {
+                    19
+                } else if used == 1 {
+                    14
+                } else {
+                    15
+                },
                 first,
                 next: thin(right),
                 prev: thin(left),
@@ -2568,6 +2793,91 @@ fn text_slice(a: u64, b: u64, content: u64) -> Slice {
     Slice(start: fixed(a, content), end: fixed(b, content))
 }
 
+// A GFM task marker is part of the list item syntax. The marker is retained in the
+// source span but omitted from the paragraph's inline content.
+fn task_prefix(blocks: List[Block], text: Bytes, item: u64) -> Option[bool] {
+    if item == 0 || blocks[item].kind != 5 {
+        return None
+    }
+    let child = wide(blocks[item].first)
+    if child == 0 || blocks[child].kind != 1 {
+        return None
+    }
+    let a = wide(blocks[child].a)
+    let b = wide(blocks[child].b)
+    if b - a < 4 || text[a] != b'[' || text[a + 2] != b']' || text[a + 3] != 32 {
+        return None
+    }
+    if text[a + 1] == 32 {
+        Some(false)
+    } else if text[a + 1] == b'x' || text[a + 1] == b'X' {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+fn table_separator(line: Bytes, a: u64, b: u64) -> bool {
+    let mut at = a
+    let mut seen = false
+    while at < b {
+        while at < b && (space(line[at]) || line[at] == b'|') {
+            at += 1
+        }
+        let start = at
+        while at < b && line[at] != b'|' {
+            at += 1
+        }
+        let (lo, hi) = trim_range(line, start, at)
+        if hi <= lo || hi - lo < 2 {
+            return false
+        }
+        let left = line[lo] == b':'
+        let right = line[hi - 1] == b':'
+        let mut k = lo
+            + if left {
+                1
+            } else {
+                0
+            }
+        let stop = hi -
+            if right {
+                1
+            } else {
+                0
+            }
+        while k < stop && line[k] == b'-' {
+            k += 1
+        }
+        if k != stop {
+            return false
+        }
+        seen = true
+        if at < b {
+            at += 1
+        }
+    }
+    seen
+}
+
+fn table_alignment(line: Bytes, a: u64, b: u64) -> TableAlignment {
+    let (lo, hi) = trim_range(line, a, b)
+    if hi <= lo {
+        return None
+    }
+    let left = line[lo] == b':'
+    let right = line[hi - 1] == b':'
+    if left && right {
+        Center
+    } else if left {
+        Left
+    } else if right {
+        Right
+    } else {
+        None
+    }
+}
+
 fn inline_kind(n: Inode, targets: List[Target], content: u64) -> Kind {
     if n.kind == 19 {
         return Strikethrough
@@ -2654,6 +2964,7 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
         refs: map.new(),
         has_refs: false,
         label: string.new(),
+        gfm: dialect == Gfm,
     )
     // A leading byte order mark is not content.
     let mut begin: u64 = if starts(data, 0, string.as_bytes("\u{feff}")) {
@@ -2781,13 +3092,43 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             }
         }
         let n = list.len(nodes)
+        let task = if dialect == Gfm && blk.kind == 5 {
+            task_prefix(p.blocks, p.text, id)
+        } else {
+            None
+        }
         let kind: Kind = match blk.kind {
             0 => Document,
             1 => Paragraph,
             2 => Heading(wide(blk.number), Span(start: wide(blk.start), end: length)),
             3 => BlockQuote,
             4 => ListBlock(blk.flag, wide(blk.number), blk.tight),
-            5 => Item,
+            5 => match task {
+                Some(checked) => Item(checked),
+                None => Item(false),
+            },
+            9 => Table,
+            10 => TableHead,
+            11 => TableRow,
+            12 => {
+                let alignment = match blk.html {
+                    1 => Left,
+                    2 => Center,
+                    3 => Right,
+                    _ => None,
+                }
+                let row = wide(blk.parent)
+                let head = if row == 0 {
+                    0
+                } else {
+                    wide(p.blocks[row].parent)
+                }
+                if head != 0 && p.blocks[head].kind == 10 {
+                    TableHeaderCell(alignment)
+                } else {
+                    TableCell(alignment)
+                }
+            },
             6 => CodeBlock(
                 Slice(start: wide(blk.a), end: wide(blk.b)),
                 if blk.decoded {
@@ -2822,10 +3163,29 @@ fn parse_bytes(mut budget: ParseState, data: Bytes, dialect: Dialect) -> Result[
             Node(kind, span: Span(start: wide(blk.start), end: wide(blk.end)), first: 0, next: 0),
         )
         list.push(mut stack, Frame(id, node: n, tail: 0))
-        if blk.kind != 1 && blk.kind != 2 {
+        if let Some(checked) = task {
+            let marker = list.len(nodes)
+            attach(mut nodes, mut stack, marker)
+            list.push(
+                mut nodes,
+                Node(
+                    kind: TaskListMarker(checked),
+                    span: Span(start: wide(blk.start), end: wide(blk.start) + 3),
+                    first: 0,
+                    next: 0,
+                ),
+            )
+        }
+        if blk.kind != 1 && blk.kind != 2 && blk.kind != 12 {
             continue
         }
-        let (lo, hi) = trim_range(p.text, wide(blk.a), wide(blk.b))
+        let (mut lo, hi) = trim_range(p.text, wide(blk.a), wide(blk.b))
+        if dialect == Gfm && blk.kind == 1 {
+            let parent = wide(blk.parent)
+            if let Some(_) = task_prefix(p.blocks, p.text, parent) {
+                lo += 4
+            }
+        }
         if lo == hi {
             continue
         }
@@ -2994,7 +3354,32 @@ pub fn parse(source: String, dialect: Dialect, limits: ParseBudget) -> Result[Tr
                 tree.nodes[k]
                     .kind = Wikilink(unreplaced_span(nuls, target), unreplaced_span(nuls, label))
             },
-            _ => {},
+            Document
+                | Paragraph
+                | BlockQuote
+                | ListBlock(_, _, _)
+                | Item(_)
+                | Table
+                | TableHead
+                | TableRow
+                | TableCell(_)
+                | TableHeaderCell(_)
+                | FootnoteDefinition(_)
+                | FootnoteReference(_)
+                | TaskListMarker(_)
+                | CodeBlock(_, _)
+                | HtmlBlock(_)
+                | ThematicBreak
+                | Text(_)
+                | SoftBreak
+                | HardBreak
+                | Code(_)
+                | HtmlInline(_)
+                | Emphasis
+                | Strong
+                | Strikethrough
+                | Link(_, _)
+                | Image(_, _) => {},
         }
     }
     Ok(take tree)
@@ -3009,14 +3394,60 @@ fn event_open(mut out: List[Event], kind: Kind) {
         SoftBreak => list.push(mut out, SoftBreak),
         HardBreak => list.push(mut out, HardBreak),
         ThematicBreak => list.push(mut out, Rule),
-        _ => list.push(mut out, Start(kind)),
+        TaskListMarker(checked) => list.push(mut out, TaskListMarker(checked)),
+        FootnoteReference(slice) => list.push(mut out, FootnoteReference(slice)),
+        FootnoteDefinition(slice) => list.push(mut out, FootnoteDefinition(slice)),
+        Document
+            | Paragraph
+            | Heading(_, _)
+            | BlockQuote
+            | ListBlock(_, _, _)
+            | Item(_)
+            | Table
+            | TableHead
+            | TableRow
+            | TableCell(_)
+            | TableHeaderCell(_)
+            | CodeBlock(_, _)
+            | Emphasis
+            | Strong
+            | Strikethrough
+            | Link(_, _)
+            | Image(_, _)
+            | Wikilink(_, _) => list.push(mut out, Start(kind)),
     }
 }
 
 fn event_close(mut out: List[Event], kind: Kind) {
     match kind {
-        Text(_) | Code(_) | HtmlInline(_) | HtmlBlock(_) | SoftBreak | HardBreak | ThematicBreak => {},
-        _ => list.push(mut out, End(kind)),
+        Text(_)
+            | Code(_)
+            | HtmlInline(_)
+            | HtmlBlock(_)
+            | SoftBreak
+            | HardBreak
+            | ThematicBreak
+            | TaskListMarker(_)
+            | FootnoteReference(_)
+            | FootnoteDefinition(_) => {},
+        Document
+            | Paragraph
+            | Heading(_, _)
+            | BlockQuote
+            | ListBlock(_, _, _)
+            | Item(_)
+            | Table
+            | TableHead
+            | TableRow
+            | TableCell(_)
+            | TableHeaderCell(_)
+            | CodeBlock(_, _)
+            | Emphasis
+            | Strong
+            | Strikethrough
+            | Link(_, _)
+            | Image(_, _)
+            | Wikilink(_, _) => list.push(mut out, End(kind)),
     }
 }
 

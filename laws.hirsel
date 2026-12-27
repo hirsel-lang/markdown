@@ -47,7 +47,33 @@ fn labelled(tree: markdown.Tree, wiki: markdown.Node, expected: String) -> bool 
     }
     match tree.nodes[wiki.first].kind {
         Text(at) => string.slice(tree.text, at.start, at.end) == expected,
-        _ => false,
+        TableHeaderCell(_) => false,
+        Document
+            | Paragraph
+            | Heading(_, _)
+            | BlockQuote
+            | ListBlock(_, _, _)
+            | Item(_)
+            | Table
+            | TableHead
+            | TableRow
+            | TableCell(_)
+            | FootnoteDefinition(_)
+            | FootnoteReference(_)
+            | TaskListMarker(_)
+            | CodeBlock(_, _)
+            | HtmlBlock(_)
+            | ThematicBreak
+            | SoftBreak
+            | HardBreak
+            | Code(_)
+            | HtmlInline(_)
+            | Emphasis
+            | Strong
+            | Strikethrough
+            | Link(_, _)
+            | Image(_, _)
+            | Wikilink(_, _) => false,
     }
 }
 
@@ -83,7 +109,7 @@ fn refuses_nesting(source: String, depth: u64) -> bool {
     let limit = markdown.ParseBudget(source_bytes: 65536, work_items: 1048576, nesting: depth)
     match markdown.parse(source, CommonMark, limit) {
         Error(Nesting) => true,
-        _ => false,
+        Ok(_) | Error(SourceBytes) | Error(WorkItems) => false,
     }
 }
 
@@ -92,11 +118,11 @@ fn refuses_limits() -> bool {
     let work_limit = markdown.ParseBudget(source_bytes: 65536, work_items: 0, nesting: 128)
     let source_ok = match markdown.parse("hi", CommonMark, source_limit) {
         Error(SourceBytes) => true,
-        _ => false,
+        Ok(_) | Error(WorkItems) | Error(Nesting) => false,
     }
     let work_ok = match markdown.parse("hi", CommonMark, work_limit) {
         Error(WorkItems) => true,
-        _ => false,
+        Ok(_) | Error(SourceBytes) | Error(Nesting) => false,
     }
     let mut deeply_nested = string.new()
     string.push_repeat(mut deeply_nested, "*", 512)
@@ -711,7 +737,17 @@ fn tokenize(input: Bytes) -> Doc {
     let last = lx.state
     match last {
         Data => {},
-        _ => {
+        TagOpen
+            | EndTagOpen
+            | TagName
+            | BeforeName
+            | AttrName
+            | AfterName
+            | BeforeValue
+            | Quoted(_)
+            | Unquoted
+            | AfterQuoted
+            | SelfClosing => {
             // The input ended inside a tag, which a parser drops.
             lx.doc.other += 1
         },
@@ -1320,8 +1356,77 @@ fn l11_gfm_strikethrough() -> Result[(), ()] {
     let mut saw_strike = false
     for event in stream {
         match event {
-            Start(Strikethrough) => { saw_strike = true },
-            _ => {},
+            Start(Strikethrough) => {
+                saw_strike = true
+            },
+            Start(
+                Document
+                    | Paragraph
+                    | Heading(_, _)
+                    | BlockQuote
+                    | ListBlock(_, _, _)
+                    | Item(_)
+                    | Table
+                    | TableHead
+                    | TableRow
+                    | TableCell(_)
+                    | TableHeaderCell(_)
+                    | FootnoteDefinition(_)
+                    | FootnoteReference(_)
+                    | TaskListMarker(_)
+                    | CodeBlock(_, _)
+                    | HtmlBlock(_)
+                    | ThematicBreak
+                    | SoftBreak
+                    | HardBreak
+                    | Code(_)
+                    | HtmlInline(_)
+                    | Emphasis
+                    | Strong
+                    | Link(_, _)
+                    | Image(_, _)
+                    | Wikilink(_, _)
+                    | Text(_),
+            )
+                | End(
+                    Document
+                        | Paragraph
+                        | Heading(_, _)
+                        | BlockQuote
+                        | ListBlock(_, _, _)
+                        | Item(_)
+                        | Table
+                        | TableHead
+                        | TableRow
+                        | TableCell(_)
+                        | TableHeaderCell(_)
+                        | FootnoteDefinition(_)
+                        | FootnoteReference(_)
+                        | TaskListMarker(_)
+                        | CodeBlock(_, _)
+                        | HtmlBlock(_)
+                        | ThematicBreak
+                        | SoftBreak
+                        | HardBreak
+                        | Code(_)
+                        | HtmlInline(_)
+                        | Emphasis
+                        | Strong
+                        | Strikethrough
+                        | Link(_, _)
+                        | Image(_, _)
+                        | Wikilink(_, _)
+                        | Text(_),
+                )
+                | Text(_)
+                | Code(_)
+                | Html(_)
+                | SoftBreak
+                | HardBreak
+                | Rule
+                | TaskListMarker(_)
+                | FootnoteReference(_)
+                | FootnoteDefinition(_) => {},
         }
     }
     if !saw_strike {
@@ -1356,6 +1461,78 @@ fn l11_gfm_strikethrough() -> Result[(), ()] {
     }
     if out != string.as_bytes("<p>~~strike~~</p>\n") {
         fail("CommonMark changed while adding GFM strikethrough")
+    }
+    Ok(())
+}
+
+@test
+fn l12_gfm_task_list_markers() -> Result[(), ()] {
+    let budget = test_budget()
+    let Ok(tree) = markdown.parse("- [ ] todo\n- [x] done\n- [X] upper\n", Gfm, budget) else {
+        fail("GFM task list did not parse")
+    }
+    let stream = markdown.events(tree)
+    let mut markers = 0u64
+    let mut checked = 0u64
+    for event in stream {
+        match event {
+            TaskListMarker(value) => {
+                markers += 1
+                if value {
+                    checked += 1
+                }
+            },
+            Start(_)
+                | End(_)
+                | Text(_)
+                | Code(_)
+                | Html(_)
+                | SoftBreak
+                | HardBreak
+                | Rule
+                | TaskListMarker(_)
+                | FootnoteReference(_)
+                | FootnoteDefinition(_) => {},
+        }
+    }
+    if markers != 3 || checked != 2 {
+        fail("task list marker events differ")
+    }
+    let Ok(rendered) = markdown.parse("- [ ] todo\n- [x] done\n", Gfm, budget) else {
+        fail("GFM task list did not parse for HTML")
+    }
+    let mut out: Bytes = list.new()
+    if let Error(_) = markdown.render(mut out, rendered, Trusted) {
+        fail("GFM task list did not render")
+    }
+    if out
+        != string.as_bytes(
+            "<ul>\n<li><input disabled=\"\" type=\"checkbox\"/> todo</li>\n<li><input disabled=\"\" type=\"checkbox\" checked=\"\"/> done</li>\n</ul>\n",
+        ) {
+        fail("task list HTML differs")
+    }
+    Ok(())
+}
+
+@test
+fn l13_gfm_table() -> Result[(), ()] {
+    let Ok(tree) = markdown.parse("| a | b |\n| :- | -: |\n| 1 | 2 |\n", Gfm, test_budget()) else {
+        fail("GFM table did not parse")
+    }
+    let mut out: Bytes = list.new()
+    if let Error(_) = markdown.render(mut out, tree, Trusted) {
+        fail("GFM table did not render")
+    }
+    if out
+        != string.as_bytes(
+            "<table>\n<thead>\n<tr>\n<th style=\"text-align: left;\">a</th>\n<th style=\"text-align: right;\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td style=\"text-align: left;\">1</td>\n<td style=\"text-align: right;\">2</td>\n</tr>\n</tbody>\n</table>\n",
+        ) {
+        let Ok(actual) = string.from_utf8(take out) else {
+            fail("GFM table output was not UTF-8")
+        }
+        let mut report = string.from("GFM table output differed: ")
+        string.push(mut report, take actual)
+        fail(take report)
     }
     Ok(())
 }

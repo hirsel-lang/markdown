@@ -71,7 +71,27 @@ fn checked(text: Bytes, kind: Kind) -> Result[(), RenderError] {
             in_text(text, address)?
             in_text(text, title)
         },
-        _ => Ok(()),
+        Document
+            | Paragraph
+            | Heading(_, _)
+            | BlockQuote
+            | ListBlock(_, _, _)
+            | Item(_)
+            | Table
+            | TableHead
+            | TableRow
+            | TableCell(_)
+            | TableHeaderCell(_)
+            | FootnoteDefinition(_)
+            | FootnoteReference(_)
+            | TaskListMarker(_)
+            | ThematicBreak
+            | SoftBreak
+            | HardBreak
+            | Emphasis
+            | Strong
+            | Strikethrough
+            | Wikilink(_, _) => Ok(()),
     }
 }
 
@@ -187,7 +207,29 @@ fn push_alt(mut out: Bytes, text: Bytes, kind: Kind, policy: RawHtml) {
         },
         SoftBreak => list.push(mut out, b' '),
         HardBreak => list.push(mut out, b' '),
-        _ => {},
+        Document
+            | Paragraph
+            | Heading(_, _)
+            | BlockQuote
+            | ListBlock(_, _, _)
+            | Item(_)
+            | Table
+            | TableHead
+            | TableRow
+            | TableCell(_)
+            | TableHeaderCell(_)
+            | FootnoteDefinition(_)
+            | FootnoteReference(_)
+            | TaskListMarker(_)
+            | CodeBlock(_, _)
+            | HtmlBlock(_)
+            | ThematicBreak
+            | Emphasis
+            | Strong
+            | Strikethrough
+            | Link(_, _)
+            | Image(_, _)
+            | Wikilink(_, _) => {},
     }
 }
 
@@ -272,7 +314,50 @@ fn open_node(
             }
         },
         // Spec 5.2.
-        Item => list.append(mut out, string.as_bytes("<li>")),
+        Item(task) => {
+            list.append(mut out, string.as_bytes("<li>"))
+        },
+        TaskListMarker(checked) => {
+            if checked {
+                list.append(
+                    mut out,
+                    string.as_bytes("<input disabled=\"\" type=\"checkbox\" checked=\"\"/> "),
+                )
+            } else {
+                list.append(mut out, string.as_bytes("<input disabled=\"\" type=\"checkbox\"/> "))
+            }
+        },
+        FootnoteReference(label) => {
+            list.append(mut out, string.as_bytes("<sup class=\"footnote-reference\"><a href=\"#"))
+            push_escaped(mut out, part(text, label))
+            list.append(mut out, string.as_bytes("\">"))
+            push_escaped(mut out, part(text, label))
+            list.append(mut out, string.as_bytes("</a></sup>"))
+        },
+        FootnoteDefinition(_) => {},
+        Table => list.append(mut out, string.as_bytes("<table>\n")),
+        TableHead => list.append(mut out, string.as_bytes("<thead>\n")),
+        TableRow => list.append(mut out, string.as_bytes("<tr>\n")),
+        TableHeaderCell(alignment) => {
+            list.append(mut out, string.as_bytes("<th"))
+            match alignment {
+                None => {},
+                Left => list.append(mut out, string.as_bytes(" style=\"text-align: left;\"")),
+                Center => list.append(mut out, string.as_bytes(" style=\"text-align: center;\"")),
+                Right => list.append(mut out, string.as_bytes(" style=\"text-align: right;\"")),
+            }
+            list.push(mut out, b'>')
+        },
+        TableCell(alignment) => {
+            list.append(mut out, string.as_bytes("<td"))
+            match alignment {
+                None => {},
+                Left => list.append(mut out, string.as_bytes(" style=\"text-align: left;\"")),
+                Center => list.append(mut out, string.as_bytes(" style=\"text-align: center;\"")),
+                Right => list.append(mut out, string.as_bytes(" style=\"text-align: right;\"")),
+            }
+            list.push(mut out, b'>')
+        },
         // Spec 4.4 and 4.5: the first word of the info string is the `language-` class. A word
         // that already has the prefix keeps it once.
         CodeBlock(s, info) => {
@@ -351,7 +436,13 @@ fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool) {
                 list.append(mut out, string.as_bytes("</ul>\n"))
             }
         },
-        Item => list.append(mut out, string.as_bytes("</li>\n")),
+        Item(_) => list.append(mut out, string.as_bytes("</li>\n")),
+        TaskListMarker(_) | FootnoteReference(_) | FootnoteDefinition(_) => {},
+        Table => list.append(mut out, string.as_bytes("</tbody>\n</table>\n")),
+        TableHead => list.append(mut out, string.as_bytes("</thead>\n<tbody>\n")),
+        TableRow => list.append(mut out, string.as_bytes("</tr>\n")),
+        TableCell(_) => list.append(mut out, string.as_bytes("</td>\n")),
+        TableHeaderCell(_) => list.append(mut out, string.as_bytes("</th>\n")),
         Link(_, _) => list.append(mut out, string.as_bytes("</a>")),
         Image(_, title) => {
             list.push(mut out, b'"')
@@ -361,7 +452,16 @@ fn close_node(mut out: Bytes, base: u64, text: Bytes, kind: Kind, tight: bool) {
         Emphasis => list.append(mut out, string.as_bytes("</em>")),
         Strong => list.append(mut out, string.as_bytes("</strong>")),
         Strikethrough => list.append(mut out, string.as_bytes("</del>")),
-        _ => {},
+        Document
+            | CodeBlock(_, _)
+            | HtmlBlock(_)
+            | ThematicBreak
+            | Text(_)
+            | SoftBreak
+            | HardBreak
+            | Code(_)
+            | HtmlInline(_)
+            | Wikilink(_, _) => {},
     }
 }
 
@@ -396,10 +496,35 @@ fn walk(
             ListBlock(_, _, list_tight) => {
                 child_tight = list_tight
             },
-            Item => {
+            Item(_) => {
                 child_tight = tight
             },
-            _ => {},
+            Document
+                | Paragraph
+                | Heading(_, _)
+                | BlockQuote
+                | Table
+                | TableHead
+                | TableRow
+                | TableCell(_)
+                | TableHeaderCell(_)
+                | FootnoteDefinition(_)
+                | FootnoteReference(_)
+                | TaskListMarker(_)
+                | CodeBlock(_, _)
+                | HtmlBlock(_)
+                | ThematicBreak
+                | Text(_)
+                | SoftBreak
+                | HardBreak
+                | Code(_)
+                | HtmlInline(_)
+                | Emphasis
+                | Strong
+                | Strikethrough
+                | Link(_, _)
+                | Image(_, _)
+                | Wikilink(_, _) => {},
         }
         let mut target = node.first
         if target != 0 {
