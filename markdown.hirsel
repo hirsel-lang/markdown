@@ -715,16 +715,17 @@ fn ends_table(line: Bytes, at: u64, mut label: Bytes) -> bool {
     if c == b'>' || c == b'|' && blank_from(line, at + 1) {
         return true
     }
-    if c == b'#' {
-        let end = at + run(line, at, c)
-        return end - at <= 6 && (end == size(line) || space(line[end]))
-    }
-    if c == b'`' || c == b'~' {
-        let n = run(line, at, c)
-        return n >= 3 && (c == b'~' || list.find_byte(line, at + n, size(line), c) == None)
-    }
-    if c == b'[' {
-        return footnote_definition(line, at, mut label) != None
+    match c {
+        b'#' => {
+            let end = at + run(line, at, c)
+            return end - at <= 6 && (end == size(line) || space(line[end]))
+        },
+        b'`' | b'~' => {
+            let n = run(line, at, c)
+            return n >= 3 && (c == b'~' || list.find_byte(line, at + n, size(line), c) == None)
+        },
+        b'[' => return footnote_definition(line, at, mut label) != None,
+        _ => {},
     }
     let rest = list.slice(line, at, size(line))
     if c == b'<' {
