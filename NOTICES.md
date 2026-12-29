@@ -1,5 +1,12 @@
 # Third-party notices
 
+The original Hirsel source in `hirsel.ai/markdown` is licensed under the MIT license.
+The package files `markdown.hirsel` and `render.hirsel` port and change algorithms and tables from
+[`commonmark/commonmark.js`](https://github.com/commonmark/commonmark.js) (`898886961b49c1df1175666d03c3ac66c9cc9040`, BSD-2-Clause),
+[`github/cmark-gfm`](https://github.com/github/cmark-gfm) (`27d942c8b0a62d192f616e5bf3578f4b6a89e180`, BSD-2-Clause), and
+[`pulldown-cmark/pulldown-cmark`](https://github.com/pulldown-cmark/pulldown-cmark) (`0.13.0`, `f17d98ae9e7ef9c3be601fcb1c9fbd536d3cb873`, MIT).
+Other rows below apply to test-only fixtures outside the published package.
+
 | Component | Use | Where | Source | License |
 |---|---|---|---|---|
 | commonmark.js | Container matching, inline delimiter and bracket processing, HTML rendering rules | `markdown.hirsel`, `render.hirsel` | commonmark/commonmark.js `898886961b49c1df1175666d03c3ac66c9cc9040` | BSD-2-Clause (CommonMark) |
