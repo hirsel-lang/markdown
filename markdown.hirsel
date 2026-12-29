@@ -997,7 +997,8 @@ fn add_block(
     while end > p.nonspace && space(line[end - 1]) {
         end -= 1
     }
-    include(mut p, id, p.ls + p.nonspace, p.ls + end)
+    p.blocks[id].start = thin(p.ls + p.nonspace)
+    p.blocks[id].end = thin(p.ls + end)
     p.tip = id
     Ok(id)
 }
@@ -1728,6 +1729,11 @@ fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(),
         || p.blocks[container].kind == 7
         || p.blocks[container].kind == 9
     while !leaf {
+        // Blank lines and unindented prose cannot open a new block.
+        if p.blank || p.indent < 4 && int.is_ascii_alpha(line[p.nonspace]) {
+            advance_nonspace(mut p)
+            break
+        }
         let res = start_block(mut budget, mut p, line, container)?
         if res == 0 {
             advance_nonspace(mut p)
@@ -3735,16 +3741,25 @@ fn walk_document(mut doc: Draft, visit: scoped fn(Bytes, Event, Span)) -> Result
         ip.cell = kind == 12
         ip.seg_lo = wide(doc.p.blocks[id].seg)
         ip.seg_hi = wide(doc.p.blocks[id].seg) + wide(doc.p.blocks[id].segs)
+        let special = next_special(marks, lo, hi)
         let mut whole = Span(start: 0, end: 0)
         if lo != hi {
             let s = list.slice(doc.p.text, lo, hi)
             let near = ip.seg_hi - 1
-            let first = seg_of(doc.p.segs, ip.seg_lo, ip.seg_hi, ip.seg_lo, lo)
-            let last = seg_of(doc.p.segs, ip.seg_lo, ip.seg_hi, near, hi - 1)
+            let (first, last) = if ip.seg_lo == near {
+                (near, near)
+            } else {
+                (
+                    seg_of(doc.p.segs, ip.seg_lo, ip.seg_hi, ip.seg_lo, lo),
+                    seg_of(doc.p.segs, ip.seg_lo, ip.seg_hi, near, hi - 1),
+                )
+            }
             let start = src_start(doc.p.segs[first], lo)
             let end = src_end(doc.p.segs[last], hi - 1, s[hi - lo - 1])
             whole = Span(start, end)
-            enter_line(s, doc.p.segs, mut ip, first)
+            if special != hi {
+                enter_line(s, doc.p.segs, mut ip, first)
+            }
             if kind == 1 {
                 doc.p.blocks[id].start = if doc.p.blocks[id].html != 0 {
                     doc.p.blocks[id].ia
@@ -3754,7 +3769,11 @@ fn walk_document(mut doc: Draft, visit: scoped fn(Bytes, Event, Span)) -> Result
                 doc.p.blocks[id].end = thin(end)
             }
         }
-        visit(doc.p.text, Start(block_kind(doc, id, content)), block_span(doc, id))
+        // Paragraphs, headings and cells have only inline children.
+        // Reuse the opening kind and span to close the block here.
+        let element = block_kind(doc, id, content)
+        let span = block_span(doc, id)
+        visit(doc.p.text, Start(element), span)
         if doc.p.blocks[id].html != 0 && kind != 12 {
             let marker = wide(doc.p.blocks[id].ia)
             visit(
@@ -3763,12 +3782,24 @@ fn walk_document(mut doc: Draft, visit: scoped fn(Bytes, Event, Span)) -> Result
                 source_span(doc.nuls, marker, marker + 3),
             )
         }
-        if lo == hi {
-            continue
-        }
-        // A literal run needs neither a delimiter stack nor bracket bookkeeping.
-        let special = next_special(marks, lo, hi)
-        if special == hi {
+        if special != hi {
+            parse_inlines(
+                mut doc.budget,
+                mut ip,
+                marks,
+                list.slice(doc.p.text, lo, hi),
+                special - lo,
+                doc.p.segs,
+                doc.p.refs,
+                doc.p.footnotes,
+            )?
+            let known = list.len(doc.p.text) - content
+            if known < list.len(ip.extra) {
+                list.append(mut doc.p.text, list.slice(ip.extra, known, list.len(ip.extra)))
+            }
+            walk_inlines(doc, mut ip, wide(doc.p.blocks[id].depth) + 1, content, visit)?
+        } else if lo != hi {
+            // A literal run needs neither a delimiter stack nor bracket bookkeeping.
             if wide(doc.p.blocks[id].depth) + 1 > doc.budget.nesting {
                 return Error(Nesting)
             }
@@ -3778,21 +3809,9 @@ fn walk_document(mut doc: Draft, visit: scoped fn(Bytes, Event, Span)) -> Result
                 Text(Slice(start: lo, end: hi)),
                 source_span(doc.nuls, whole.start, whole.end),
             )
-            continue
         }
-        parse_inlines(
-            mut doc.budget,
-            mut ip,
-            marks,
-            list.slice(doc.p.text, lo, hi),
-            special - lo,
-            doc.p.segs,
-            doc.p.refs,
-            doc.p.footnotes,
-        )?
-        let known = list.len(doc.p.text) - content
-        list.append(mut doc.p.text, list.slice(ip.extra, known, list.len(ip.extra)))
-        walk_inlines(doc, mut ip, wide(doc.p.blocks[id].depth) + 1, content, visit)?
+        visit(doc.p.text, End(element), span)
+        open = wide(doc.p.blocks[id].parent)
     }
     close_blocks(doc, open, 0, content, visit)
     visit(doc.p.text, End(Document), block_span(doc, 0))
