@@ -127,22 +127,19 @@ fn admit(mut budget: ParseState, count: u64) -> Result[(), ParseLimit] {
 // document order and never move.
 type Block {
     kind: u8,
-    open: bool,
     flag: bool,
     tight: bool,
     marker: u8,
     html: u8,
     // The info string is in the decoded bytes, not the leaf content.
     decoded: bool,
+    depth: u8,
+    // The heading level, ordered list start or code fence length.
     number: u32,
     parent: u32,
-    first: u32,
     last: u32,
-    next: u32,
-    depth: u32,
+    // Columns consumed by an item marker and its padding, or a code fence's indentation.
     indent: u32,
-    padding: u32,
-    fence: u32,
     start_line: u32,
     end_line: u32,
     // Source extent of the block and, once they finish, its descendants.
@@ -202,7 +199,6 @@ type Parser {
     blank_line: bool,
     partial: bool,
     matched: u64,
-    oldtip: u64,
     closed: bool,
     line_number: u64,
     refs: Map[String, Reference],
@@ -215,6 +211,7 @@ type Parser {
     heavy: bool,
     // The alignment of each column of the last table.
     columns: Bytes,
+    cells: List[(u64, u64)],
     // The last footnote label read.
     mark: Bytes,
     // For each level, the last heading whose section is still open. Zero: none.
@@ -238,21 +235,16 @@ fn open_section(mut p: Parser, id: u64) {
 fn block(tag: u8) -> Block {
     Block(
         kind: tag,
-        open: true,
         flag: false,
         tight: true,
         marker: 0,
         html: 0,
         decoded: false,
+        depth: 1,
         number: 0,
         parent: 0,
-        first: 0,
         last: 0,
-        next: 0,
-        depth: 1,
         indent: 0,
-        padding: 0,
-        fence: 0,
         start_line: 0,
         end_line: 0,
         start: thin(ABSENT),
@@ -365,26 +357,40 @@ fn new_child(
     parent: u64,
     tag: u8,
 ) -> Result[u64, ParseLimit] {
-    let depth = wide(p.blocks[parent].depth) + 1
+    let depth: u64 = int.widen(p.blocks[parent].depth) + 1
     if depth > budget.nesting {
         return Error(Nesting)
     }
     admit(mut budget, 1)?
     let id = list.len(p.blocks)
+    // An interrupting table starts at the preceding line, its header.
+    let line = if tag == 9 {
+        p.line_number - 1
+    } else {
+        p.line_number
+    }
+    // A blank line between items or between the direct children of an item makes
+    // the list loose. The previous sibling has its final extent when this one opens.
+    let last = wide(p.blocks[parent].last)
+    if last != 0
+        && (p.blocks[parent].kind == 4 || p.blocks[parent].kind == 5)
+        && wide(p.blocks[last].end_line) + 1 < line {
+        let owner = if p.blocks[parent].kind == 4 {
+            parent
+        } else {
+            wide(p.blocks[parent].parent)
+        }
+        p.blocks[owner].tight = false
+    }
+    p.blocks[parent].last = thin(id)
     let mut node = block(tag)
     node.parent = thin(parent)
-    node.depth = thin(depth)
+    node.depth = int.narrow(depth)
+    node.start_line = thin(line)
     node.a = thin(list.len(p.text))
     node.b = node.a
     node.seg = thin(list.len(p.segs))
     list.push(mut p.blocks, node)
-    let last = wide(p.blocks[parent].last)
-    if last != 0 {
-        p.blocks[last].next = thin(id)
-    } else {
-        p.blocks[parent].first = thin(id)
-    }
-    p.blocks[parent].last = thin(id)
     Ok(id)
 }
 
@@ -404,9 +410,9 @@ fn include(mut p: Parser, id: u64, start: u64, end: u64) {
 
 // A block's extent reaches its ancestors when it finishes, or before it is replaced.
 fn hand_up(mut p: Parser, id: u64) {
+    let parent = wide(p.blocks[id].parent)
     let start = wide(p.blocks[id].start)
-    if id != 0 && start != ABSENT {
-        let parent = wide(p.blocks[id].parent)
+    if parent != 0 && start != ABSENT {
         let end = wide(p.blocks[id].end)
         include(mut p, parent, start, end)
     }
@@ -460,9 +466,18 @@ fn advance(mut p: Parser, line: Bytes, count: u64, columns: bool) -> () {
     }
 }
 
-fn advance_nonspace(mut p: Parser) -> () {
-    p.offset = p.nonspace
-    p.column = p.nonspace_column
+fn skip_column(mut p: Parser, line: Bytes) {
+    p.partial = line[p.offset] == 9 && p.column % 4 != 3
+    if !p.partial {
+        p.offset += 1
+    }
+    p.column += 1
+}
+
+// Skip indentation, then a marker consisting entirely of non-tab ASCII bytes.
+fn past_marker(mut p: Parser, width: u64) {
+    p.offset = p.nonspace + width
+    p.column = p.nonspace_column + width
     p.partial = false
 }
 
@@ -486,7 +501,9 @@ fn add_line(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(), Pa
     )
     p.blocks[tip].segs += 1
     p.blocks[tip].b = thin(list.len(p.text))
-    extend_blocks(mut p, line, tip)
+    if p.blocks[tip].kind != 1 || wide(p.blocks[tip].start_line) != p.line_number {
+        extend_blocks(mut p, line, tip)
+    }
     Ok(())
 }
 
@@ -505,7 +522,6 @@ fn table_cell(
 ) -> Result[(), ParseLimit] {
     let id = new_child(mut budget, mut p, parent, 12)?
     let (lo, hi) = trim_range(raw, a, b)
-    let at = list.len(p.text)
     let mut from = lo
     let mut segs = 0u64
     loop {
@@ -541,7 +557,6 @@ fn table_cell(
         from = stop + 1
     }
     list.push(mut p.text, 10u8)
-    p.blocks[id].a = thin(at)
     p.blocks[id].b = thin(list.len(p.text))
     p.blocks[id].segs = thin(segs)
     p.blocks[id].html = alignment
@@ -671,10 +686,10 @@ fn start_table(
         slashes -= 1
     }
     let ends_in_break = (n - slashes) % 2 == 1 && wide(p.blocks[paragraph].b) - 1 == hi
-    let mut cells: List[(u64, u64)] = list.new()
-    let escaped = table_parts(header, 0, n, mut cells)
-    let split = list.len(cells) > 1 || n > 0 && (header[0] == b'|' || table_pipe(header, n - 1))
-    if ends_in_break || !split || list.len(cells) != list.len(p.columns) {
+    list.clear(mut p.cells)
+    let escaped = table_parts(header, 0, n, mut p.cells)
+    let split = list.len(p.cells) > 1 || n > 0 && (header[0] == b'|' || table_pipe(header, n - 1))
+    if ends_in_break || !split || list.len(p.cells) != list.len(p.columns) {
         return Ok(false)
     }
     let mut table = paragraph
@@ -686,7 +701,6 @@ fn start_table(
         let parent = p.tip
         table = new_child(mut budget, mut p, parent, 9)?
         p.blocks[table].start = thin(source)
-        p.blocks[table].start_line = thin(p.line_number - 1)
         p.tip = table
     }
     p.blocks[table].kind = 9
@@ -695,9 +709,8 @@ fn start_table(
     let head = new_child(mut budget, mut p, table, 10)?
     p.blocks[head].start = thin(source)
     p.blocks[head].end = thin(source + n)
-    p.blocks[head].open = false
-    for k in 0u64 .. list.len(cells) {
-        let (a, b) = cells[k]
+    for k in 0u64 .. list.len(p.cells) {
+        let (a, b) = p.cells[k]
         let align = p.columns[k]
         table_cell(mut budget, mut p, head, header, a, b, source, align, escaped)?
     }
@@ -746,12 +759,12 @@ fn add_table_row(
     line: Bytes,
 ) -> Result[(), ParseLimit] {
     let (from, end) = trim_range(line, p.nonspace, size(line))
-    let mut cells: List[(u64, u64)] = list.new()
-    let escaped = table_parts(line, from, end, mut cells)
+    list.clear(mut p.cells)
+    let escaped = table_parts(line, from, end, mut p.cells)
     let row = new_child(mut budget, mut p, table, 11)?
     for k in 0u64 .. list.len(p.columns) {
-        let (a, b) = if k < list.len(cells) {
-            cells[k]
+        let (a, b) = if k < list.len(p.cells) {
+            p.cells[k]
         } else {
             (end, end)
         }
@@ -849,24 +862,17 @@ fn src_end(g: Seg, t: u64, c: u8) -> u64 {
     }
 }
 
-fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Result[(), ParseLimit] {
-    if p.blocks[id].kind == 1 {
-        // Keep definition-only paragraphs until lists have measured blank gaps,
-        // as commonmark.js lib/blocks.js:277-299 does before document finalization.
-        let _ = remove_references(mut budget, mut p, id)?
-    }
-    p.blocks[id].open = false
-    p.blocks[id].end_line = thin(line)
+fn finish_literal(mut p: Parser, id: u64) {
     let mut unended = false
-    if p.gfm && (p.blocks[id].kind == 6 || p.blocks[id].kind == 7) {
+    if p.gfm {
         let segs = wide(p.blocks[id].segs)
-        if segs > 1 || segs == 1 && wide(p.blocks[id].fence) == 0 {
+        if segs > 1 || segs == 1 && wide(p.blocks[id].number) == 0 {
             // The last line has no line feed when the source ends without one.
             let g = p.segs[wide(p.blocks[id].seg) + segs - 1]
             let used = wide(p.blocks[id].b) - 1 - wide(g.at) - wide(g.pad)
             unended = wide(g.src) + used == wide(g.term)
             if unended
-                && wide(p.blocks[id].fence) != 0
+                && wide(p.blocks[id].number) != 0
                 && blank_from(list.slice(p.text, wide(g.at), list.len(p.text)), 0) {
                 p.blocks[id].b = g.at
                 unended = false
@@ -877,7 +883,7 @@ fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Resul
     if p.blocks[id].kind == 6 {
         let a = wide(p.blocks[id].a)
         let b = wide(p.blocks[id].b)
-        if wide(p.blocks[id].fence) != 0 {
+        if wide(p.blocks[id].number) != 0 {
             match list.find_byte(p.text, a, b, 10) {
                 Some(newline) => {
                     let (lo, hi) = trim_range(p.text, a, newline)
@@ -927,37 +933,23 @@ fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Resul
     if unended && p.blocks[id].b == full && full > 0 {
         p.blocks[id].b -= 1
     }
-    if p.blocks[id].kind == 4 {
-        let mut item = wide(p.blocks[id].first)
-        let mut tight = true
-        while item != 0 {
-            let next = wide(p.blocks[item].next)
-            if next != 0 && wide(p.blocks[item].end_line) + 1 < wide(p.blocks[next].start_line) {
-                tight = false
-            }
-            let mut child = wide(p.blocks[item].first)
-            while child != 0 {
-                let following = wide(p.blocks[child].next)
-                if following != 0
-                    && wide(p.blocks[child].end_line) + 1 < wide(p.blocks[following].start_line) {
-                    tight = false
-                }
-                child = following
-            }
-            item = next
-        }
-        p.blocks[id].tight = tight
+}
+
+fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Result[(), ParseLimit] {
+    let tag = p.blocks[id].kind
+    if tag == 1 && p.blocks[id].a < p.blocks[id].b && p.text[wide(p.blocks[id].a)] == b'[' {
+        // A definition-only paragraph still separates its list item's siblings.
+        let _ = remove_references(mut budget, mut p, id)?
+    }
+    p.blocks[id].end_line = thin(line)
+    if tag == 6 || tag == 7 {
+        finish_literal(mut p, id)
+    } else if tag == 4 || tag == 5 || tag == 13 {
         let last = wide(p.blocks[id].last)
         if last != 0 {
-            p.blocks[id].end_line = thin(wide(p.blocks[last].end_line))
-        }
-    }
-    if p.blocks[id].kind == 5 || p.blocks[id].kind == 13 {
-        let last = wide(p.blocks[id].last)
-        p.blocks[id].end_line = if last == 0 {
-            p.blocks[id].start_line
-        } else {
-            p.blocks[last].end_line
+            p.blocks[id].end_line = p.blocks[last].end_line
+        } else if tag != 4 {
+            p.blocks[id].end_line = p.blocks[id].start_line
         }
     }
     hand_up(mut p, id)
@@ -967,12 +959,10 @@ fn finish_at(mut budget: ParseState, id: u64, line: u64, mut p: Parser) -> Resul
 
 fn close_unmatched(mut budget: ParseState, mut p: Parser) -> Result[(), ParseLimit] {
     if !p.closed {
-        while p.oldtip != p.matched {
-            let parent = wide(p.blocks[p.oldtip].parent)
-            let close_id = p.oldtip
-            let close_line = p.line_number - 1
+        let close_line = p.line_number - 1
+        while p.tip != p.matched {
+            let close_id = p.tip
             finish_at(mut budget, close_id, close_line, mut p)?
-            p.oldtip = parent
         }
         p.closed = true
     }
@@ -992,7 +982,6 @@ fn add_block(
     }
     let tip = p.tip
     let id = new_child(mut budget, mut p, tip, tag)?
-    p.blocks[id].start_line = thin(p.line_number)
     let mut end = size(line)
     while end > p.nonspace && space(line[end - 1]) {
         end -= 1
@@ -1141,11 +1130,48 @@ fn tag_in(s: Bytes, a: u64, b: u64, words: Bytes) -> bool {
     false
 }
 
+fn block_tag(s: Bytes, a: u64, b: u64) -> bool {
+    let names = match int.to_ascii_lower(s[a]) {
+        b'a' => "address|article|aside|",
+        b'b' => "base|basefont|blockquote|body|",
+        b'c' => "caption|center|col|colgroup|",
+        b'd' => "dd|details|dialog|dir|div|dl|dt|",
+        b'f' => "fieldset|figcaption|figure|footer|form|frame|frameset|",
+        b'h' => "h1|h2|h3|h4|h5|h6|head|header|hr|html|",
+        b'i' => "iframe|",
+        b'l' => "legend|li|link|",
+        b'm' => "main|menu|menuitem|",
+        b'n' => "nav|noframes|",
+        b'o' => "ol|optgroup|option|",
+        b'p' => "p|param|",
+        b's' => "section|search|summary|",
+        b't' => "table|tbody|td|tfoot|th|thead|title|tr|track|",
+        b'u' => "ul|",
+        _ => return false,
+    }
+    tag_in(s, a, b, string.as_bytes(names))
+}
+
 fn html_block_type(s: Bytes, paragraph: bool) -> u8 {
     if byte(s, 0) != 60 {
         return 0
     }
-    let mut end: u64 = if byte(s, 1) == 47 {
+    let second = byte(s, 1)
+    if second == b'!' {
+        if starts(s, 0, string.as_bytes("<!--")) {
+            return 2
+        }
+        if int.is_ascii_alpha(byte(s, 2)) {
+            return 4
+        }
+        if starts(s, 0, string.as_bytes("<![CDATA[")) {
+            return 5
+        }
+    }
+    if second == b'?' {
+        return 3
+    }
+    let mut end: u64 = if second == b'/' {
         2
     } else {
         1
@@ -1154,35 +1180,19 @@ fn html_block_type(s: Bytes, paragraph: bool) -> u8 {
     while alpha_numeric(byte(s, end)) {
         end += 1
     }
-    let delim = byte(s, end)
-    if begin == 1
-        && (delim == 0 || delim == 62 || whitespace(delim))
-        && tag_in(s, begin, end, string.as_bytes("script|pre|style|textarea|")) {
-        return 1
-    }
-    if starts(s, 0, string.as_bytes("<!--")) {
-        return 2
-    }
-    if starts(s, 0, string.as_bytes("<?")) {
-        return 3
-    }
-    if starts(s, 0, string.as_bytes("<!")) && int.is_ascii_alpha(byte(s, 2)) {
-        return 4
-    }
-    if starts(s, 0, string.as_bytes("<![CDATA[")) {
-        return 5
-    }
-    if (delim == 0 || delim == 62 || whitespace(delim) || starts(s, end, string.as_bytes("/>")))
-        && end > begin
-        && tag_in(
-            s,
-            begin,
-            end,
-            string.as_bytes(
-                "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|search|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul|",
-            ),
-        ) {
-        return 6
+    if end > begin {
+        let delim = byte(s, end)
+        let closed = delim == 0 || delim == 62 || whitespace(delim)
+        let first = int.to_ascii_lower(second)
+        if begin == 1
+            && closed
+            && (first == b'p' || first == b's' || first == b't')
+            && tag_in(s, begin, end, string.as_bytes("script|pre|style|textarea|")) {
+            return 1
+        }
+        if (closed || starts(s, end, string.as_bytes("/>"))) && block_tag(s, begin, end) {
+            return 6
+        }
     }
     if !paragraph {
         let mut missing: Inline[bool, 4] = [false; 4]
@@ -1344,8 +1354,8 @@ fn task_marker(p: Parser, line: Bytes, at: u64) -> Option[bool] {
 
 // Whether a list item holds more than a task marker.
 fn holds_blocks(blocks: List[Block], item: u64) -> bool {
-    let first = wide(blocks[item].first)
-    first != 0 && (blocks[first].kind != 14 || blocks[first].next != 0)
+    let last = wide(blocks[item].last)
+    last != 0 && blocks[last].kind != 14
 }
 
 fn continue_block(
@@ -1355,22 +1365,18 @@ fn continue_block(
     id: u64,
 ) -> Result[u8, ParseLimit] {
     let tag = p.blocks[id].kind
-    if tag == 0 || tag == 4 {
-        return Ok(0)
-    }
     if tag == 3 {
         if p.indent < 4 && byte(line, p.nonspace) == 62 {
-            advance_nonspace(mut p)
-            advance(mut p, line, 1, false)
+            past_marker(mut p, 1)
             if space(byte(line, p.offset)) {
-                advance(mut p, line, 1, true)
+                skip_column(mut p, line)
             }
             return Ok(0)
         }
         return Ok(1)
     }
     if tag == 5 {
-        let padding = wide(p.blocks[id].indent) + wide(p.blocks[id].padding)
+        let padding = wide(p.blocks[id].indent)
         // An item can begin with only one blank line, whatever that line's indent.
         if p.blank && !holds_blocks(p.blocks, id) {
             return Ok(1)
@@ -1378,14 +1384,11 @@ fn continue_block(
         if p.indent >= padding {
             advance(mut p, line, padding, true)
         } else if p.blank {
-            advance_nonspace(mut p)
+            past_marker(mut p, 0)
         } else {
             return Ok(1)
         }
         return Ok(0)
-    }
-    if tag == 2 || tag == 8 {
-        return Ok(1)
     }
     if tag == 9 {
         return Ok(
@@ -1397,9 +1400,9 @@ fn continue_block(
         )
     }
     if tag == 6 {
-        if wide(p.blocks[id].fence) != 0 {
+        if wide(p.blocks[id].number) != 0 {
             let n = run(line, p.nonspace, p.blocks[id].marker)
-            if p.indent <= 3 && n >= wide(p.blocks[id].fence) && blank_from(line, p.nonspace + n) {
+            if p.indent <= 3 && n >= wide(p.blocks[id].number) && blank_from(line, p.nonspace + n) {
                 let endpoint = p.ls + p.nonspace + n
                 include(mut p, id, endpoint, endpoint)
                 let close_id = id
@@ -1409,13 +1412,13 @@ fn continue_block(
             }
             let mut remaining = wide(p.blocks[id].indent)
             while remaining > 0 && space(byte(line, p.offset)) {
-                advance(mut p, line, 1, true)
+                skip_column(mut p, line)
                 remaining -= 1
             }
         } else if p.indent >= 4 {
             advance(mut p, line, 4, true)
         } else if p.blank {
-            advance_nonspace(mut p)
+            past_marker(mut p, 0)
         } else {
             return Ok(1)
         }
@@ -1430,22 +1433,13 @@ fn continue_block(
             },
         )
     }
-    if tag == 1 {
-        return Ok(
-            if p.blank {
-                1
-            } else {
-                0
-            },
-        )
-    }
     if tag == 13 {
         if p.indent >= 4 {
             advance(mut p, line, 4, true)
             return Ok(0)
         }
         if p.blank {
-            advance_nonspace(mut p)
+            past_marker(mut p, 0)
             return Ok(0)
         }
         return Ok(1)
@@ -1473,7 +1467,7 @@ fn start_task(
     if !alone {
         advance(mut p, line, 3, false)
         find_nonspace(mut p, line)
-        advance_nonspace(mut p)
+        past_marker(mut p, 0)
     }
     let child = add_block(
         mut budget,
@@ -1520,7 +1514,7 @@ fn start_block(
             p.blocks[id].ib = thin(list.len(p.text))
             normalize_label(mut p.label, p.mark)
             map.insert(mut p.footnotes, string.from(p.label), true)
-            advance_nonspace(mut p)
+            past_marker(mut p, 0)
             advance(mut p, line, content - from, false)
             while whitespace(byte(line, p.offset)) {
                 advance(mut p, line, 1, false)
@@ -1539,10 +1533,9 @@ fn start_block(
     }
     if p.indent < 4 {
         if c == 62 {
-            advance_nonspace(mut p)
-            advance(mut p, line, 1, false)
+            past_marker(mut p, 1)
             if space(byte(line, p.offset)) {
-                advance(mut p, line, 1, true)
+                skip_column(mut p, line)
             }
             close_unmatched(mut budget, mut p)?
             add_block(mut budget, mut p, line, 3)?
@@ -1551,8 +1544,7 @@ fn start_block(
         if c == 35 {
             let hashes = run(line, from, 35)
             if hashes <= 6 && (byte(line, from + hashes) == 0 || space(byte(line, from + hashes))) {
-                advance_nonspace(mut p)
-                advance(mut p, line, hashes, false)
+                past_marker(mut p, hashes)
                 close_unmatched(mut budget, mut p)?
                 let id = add_block(mut budget, mut p, line, 2)?
                 p.blocks[id].number = thin(hashes)
@@ -1585,11 +1577,10 @@ fn start_block(
             if n >= 3 && (c != 96 || list.find_byte(line, from + n, length, 96) == None) {
                 close_unmatched(mut budget, mut p)?
                 let id = add_block(mut budget, mut p, line, 6)?
-                p.blocks[id].fence = thin(n)
+                p.blocks[id].number = thin(n)
                 p.blocks[id].marker = c
                 p.blocks[id].indent = thin(p.indent)
-                advance_nonspace(mut p)
-                advance(mut p, line, n, false)
+                past_marker(mut p, n)
                 return Ok(2)
             }
         }
@@ -1636,12 +1627,11 @@ fn start_block(
                 (marker_length, marker, start, ordered),
             ) = list_marker(list.slice(line, from, length), p.blocks[container].kind == 1) {
                 let indent = p.indent
-                advance_nonspace(mut p)
-                advance(mut p, line, marker_length, true)
+                past_marker(mut p, marker_length)
                 let column = p.column
                 let offset = p.offset
                 while space(byte(line, p.offset)) && p.column - column < 5 {
-                    advance(mut p, line, 1, true)
+                    skip_column(mut p, line)
                 }
                 let spaces = p.column - column
                 let padding = if spaces < 1 || spaces >= 5 || p.offset == length {
@@ -1654,7 +1644,7 @@ fn start_block(
                     p.offset = offset
                     p.partial = false
                     if space(byte(line, p.offset)) {
-                        advance(mut p, line, 1, true)
+                        skip_column(mut p, line)
                     }
                 }
                 close_unmatched(mut budget, mut p)?
@@ -1668,8 +1658,7 @@ fn start_block(
                     p.blocks[owner].number = thin(start)
                 }
                 let id = add_block(mut budget, mut p, line, 5)?
-                p.blocks[id].indent = thin(indent)
-                p.blocks[id].padding = thin(padding)
+                p.blocks[id].indent = thin(indent + padding)
                 if p.gfm {
                     if let Some(checked) = task_marker(p, line, p.offset) {
                         return start_task(mut budget, mut p, line, id, checked)
@@ -1698,19 +1687,32 @@ fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(),
     p.partial = false
     find_nonspace(mut p, line)
     p.blank_line = p.blank
-    if after_blank && p.blank_line && p.blocks[p.tip].kind != 6 && p.blocks[p.tip].kind != 7 {
+    if p.blank_line
+        && (p.tip == 0 || after_blank && p.blocks[p.tip].kind != 6 && p.blocks[p.tip].kind != 7) {
         // The first blank line closed all that a blank line can close. Matching every open
         // container again would cost their depth for each further one.
         return Ok(())
     }
-    p.oldtip = p.tip
     let mut container: u64 = 0
-    loop {
+    // The open path follows the last child and stops at the tip, even in a table
+    // with complete rows below it.
+    while container != p.tip {
         let child = wide(p.blocks[container].last)
-        if child == 0 || !p.blocks[child].open {
+        let from = p.offset
+        let tag = p.blocks[child].kind
+        if tag == 1 {
+            if !p.blank {
+                container = child
+            }
             break
         }
-        let from = p.offset
+        if tag == 2 || tag == 8 || tag == 5 && p.indent == 0 && !p.blank {
+            break
+        }
+        if tag == 4 {
+            container = child
+            continue
+        }
         let status = continue_block(mut budget, mut p, line, child)?
         if status == 2 {
             return Ok(())
@@ -1723,7 +1725,7 @@ fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(),
         }
         container = child
     }
-    p.closed = container == p.oldtip
+    p.closed = container == p.tip
     p.matched = container
     let mut leaf = p.blocks[container].kind == 6
         || p.blocks[container].kind == 7
@@ -1731,12 +1733,12 @@ fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(),
     while !leaf {
         // Blank lines and unindented prose cannot open a new block.
         if p.blank || p.indent < 4 && int.is_ascii_alpha(line[p.nonspace]) {
-            advance_nonspace(mut p)
+            past_marker(mut p, 0)
             break
         }
         let res = start_block(mut budget, mut p, line, container)?
         if res == 0 {
-            advance_nonspace(mut p)
+            past_marker(mut p, 0)
             break
         }
         container = p.tip
@@ -1767,7 +1769,7 @@ fn incorporate(mut budget: ParseState, mut p: Parser, line: Bytes) -> Result[(),
             }
         } else if p.offset < size(line) && !p.blank {
             add_block(mut budget, mut p, line, 1)?
-            advance_nonspace(mut p)
+            past_marker(mut p, 0)
             add_line(mut budget, mut p, line)?
         }
     }
@@ -2373,8 +2375,6 @@ type Ip {
     open: u64,
     // Bytes read for inline links and not yet charged.
     scanned: u64,
-    // The open containers while the inlines are walked.
-    path: List[u64],
     label: String,
     // The last footnote label read.
     mark: Bytes,
@@ -2577,11 +2577,9 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
         admit(mut budget, 1)?
         closer = ip.delimiters[closer].prev
     }
-    // One lower bound per marker, flanking class and length modulo three.
-    let mut bounds: Inline[u64, 18] = [0; 18]
-    for k in 0u64 .. 18 {
-        bounds[k] = bottom
-    }
+    // Six bounds per emphasis marker and one for strikethrough. The search
+    // tests the enclosing bracket's bottom separately.
+    let mut bounds: Inline[u64, 13] = [0; 13]
     while closer != 0 {
         if !ip.delimiters[closer].closes {
             closer = ip.delimiters[closer].next
@@ -2686,9 +2684,9 @@ fn process_emphasis(mut budget: ParseState, mut ip: Ip, bottom: u64) -> Result[(
             closer = next_closer
         }
     }
-    while ip.top != bottom && ip.top != 0 {
-        let top = ip.top
-        remove_delimiter(mut ip, top)
+    ip.top = bottom
+    if bottom != 0 {
+        ip.delimiters[bottom].next = 0
     }
     Ok(())
 }
@@ -2773,6 +2771,21 @@ fn handle_delimiter(
     let start = ip.at
     let id = text_node(mut budget, mut ip, s, segs, start, start + n)?
     if opens || closes {
+        if list.len(ip.delimiters) == 0 {
+            list.push(
+                mut ip.delimiters,
+                Delimiter(
+                    node: 0,
+                    marker: 0,
+                    count: 0,
+                    original: 0,
+                    opens: false,
+                    closes: false,
+                    prev: 0,
+                    next: 0,
+                ),
+            )
+        }
         let d = list.len(ip.delimiters)
         if ip.top != 0 {
             ip.delimiters[ip.top].next = d
@@ -2887,7 +2900,9 @@ fn close_footnote(
         ip.last = prev
     }
     ip.top = bracket.delimiter
-    ip.delimiters[bracket.delimiter].next = 0
+    if bracket.delimiter != 0 {
+        ip.delimiters[bracket.delimiter].next = 0
+    }
     list.clear(mut ip.brackets)
     ip.spent = 0
     let a = EXTRA + list.len(ip.extra)
@@ -3020,6 +3035,11 @@ fn special(c: u8) -> bool noalloc {
     low & high != 0
 }
 
+fn special_mask(chunk: Simd[u8, 32], low: Simd[u8, 16], high: Simd[u8, 16]) -> u64 noalloc {
+    let shared = simd.swizzle(low, chunk & simd.splat(15u8)) & simd.swizzle(high, chunk >> 4)
+    simd.bitmask(simd.eq(shared, simd.splat(0u8))) ^ 0xffffffff
+}
+
 // A bit for each byte of the text, set if the byte is marked.
 fn mark_specials(text: Bytes) -> List[u64] {
     let n = size(text)
@@ -3031,8 +3051,7 @@ fn mark_specials(text: Bytes) -> List[u64] {
     let mut bits = 0u64
     while n - at >= 32 {
         let chunk: Simd[u8, 32] = list.lanes(text, at)
-        let shared = simd.swizzle(low, chunk & simd.splat(15u8)) & simd.swizzle(high, chunk >> 4)
-        let found = simd.bitmask(simd.eq(shared, simd.splat(0u8))) ^ 0xffffffff
+        let found = special_mask(chunk, low, high)
         bits |= found << (at % 64)
         at += 32
         if at % 64 == 0 {
@@ -3040,9 +3059,16 @@ fn mark_specials(text: Bytes) -> List[u64] {
             bits = 0
         }
     }
-    for k in at .. n {
-        if special(text[k]) {
-            bits |= 1 << (k % 64)
+    if at != 0 && at < n {
+        // Re-read the last full vector and retain only the unscanned suffix.
+        let chunk: Simd[u8, 32] = list.lanes(text, n - 32)
+        let found = special_mask(chunk, low, high)
+        bits |= (found >> (32 - (n - at))) << (at % 64)
+    } else {
+        for k in at .. n {
+            if special(text[k]) {
+                bits |= 1 << (k % 64)
+            }
         }
     }
     list.push(mut marks, bits)
@@ -3082,24 +3108,18 @@ fn parse_inlines(
     footnotes: Map[String, bool],
 ) -> Result[(), ParseLimit] {
     let length = size(s)
-    list.clear(mut ip.nodes)
+    if list.len(ip.nodes) == 0 {
+        let _ = list.try_reserve(mut ip.nodes, order.min(64u64, length / 4 + 4))
+        list.push(mut ip.nodes, Inode(kind: 0, first: 0, next: 0, prev: 0, s: 0, e: 0, a: 0, b: 0))
+    } else {
+        list.truncate(mut ip.nodes, 1)
+        ip.nodes[0].next = 0
+    }
     list.clear(mut ip.targets)
-    list.push(mut ip.nodes, Inode(kind: 0, first: 0, next: 0, prev: 0, s: 0, e: 0, a: 0, b: 0))
     ip.last = 0
-    list.clear(mut ip.delimiters)
-    list.push(
-        mut ip.delimiters,
-        Delimiter(
-            node: 0,
-            marker: 0,
-            count: 0,
-            original: 0,
-            opens: false,
-            closes: false,
-            prev: 0,
-            next: 0,
-        ),
-    )
+    if list.len(ip.delimiters) > 1 {
+        list.truncate(mut ip.delimiters, 1)
+    }
     list.clear(mut ip.brackets)
     ip.spent = 0
     ip.at = 0
@@ -3406,10 +3426,11 @@ fn inline_kind(ip: Ip, id: u64, nuls: List[u64], content: u64) -> Kind {
 fn read_blocks(mut budget: ParseState, data: Bytes, gfm: bool) -> Result[Parser, ParseLimit] {
     let length = size(data)
     admit(mut budget, 1)?
-    // The lists that grow with the source are sized for dense Markdown at the start, so
-    // that they are not copied as they grow. A refused reservation leaves ordinary growth.
+    // Short, dense lists need space for both items and their paragraphs. Bound that
+    // extra reservation, and let ordinary growth handle any refused reservation.
     let mut blocks: List[Block] = list.new()
-    let _ = list.try_reserve(mut blocks, length / 16 + 1)
+    let small = order.min(length / 4, 32u64)
+    let _ = list.try_reserve(mut blocks, order.max(length / 16, small) + 1)
     let mut root = block(0)
     root.start = 0
     root.end = thin(length)
@@ -3435,7 +3456,6 @@ fn read_blocks(mut budget: ParseState, data: Bytes, gfm: bool) -> Result[Parser,
         blank_line: false,
         partial: false,
         matched: 0,
-        oldtip: 0,
         closed: true,
         line_number: 0,
         refs: map.new(),
@@ -3445,6 +3465,7 @@ fn read_blocks(mut budget: ParseState, data: Bytes, gfm: bool) -> Result[Parser,
         gfm: gfm,
         heavy: false,
         columns: list.new(),
+        cells: list.new(),
         mark: list.new(),
         sections: [0; 7],
     )
@@ -3468,31 +3489,25 @@ fn read_blocks(mut budget: ParseState, data: Bytes, gfm: bool) -> Result[Parser,
                 marks = marks & (marks - 1)
                 break
             }
-            if length - scanned < 32 {
-                let mut i = if scanned > begin {
-                    scanned
-                } else {
-                    begin
-                }
+            if scanned == length {
+                break
+            }
+            if length < 32 {
+                let mut i = begin
                 while i < length && data[i] != 10 && data[i] != 13 {
                     i += 1
                 }
                 end = i
-                scanned = if i < length {
-                    i + 1
-                } else {
-                    length
-                }
                 break
             }
-            let chunk: Simd[u8, 32] = list.lanes(data, scanned)
+            marked = order.min(scanned, length - 32)
+            let chunk: Simd[u8, 32] = list.lanes(data, marked)
             marks = simd.bitmask(
                 simd.eq(chunk, simd.splat(10u8)) | simd.eq(chunk, simd.splat(13u8)),
             )
-            marked = scanned
-            scanned += 32
+            scanned = marked + 32
             if begin > marked {
-                // The line feed of a CRLF that the last line ended with.
+                // Exclude the overlapping tail and the second byte of a split CRLF.
                 marks = marks >> (begin - marked) << (begin - marked)
             }
         }
@@ -3689,7 +3704,6 @@ fn walk_document(mut doc: Draft, visit: scoped fn(Bytes, Event, Span)) -> Result
         opens: list.new(),
         open: 0,
         scanned: 0,
-        path: list.new(),
         label: replace(mut doc.p.label, string.new()),
         mark: replace(mut doc.p.mark, list.new()),
         has_refs: doc.p.has_refs,
@@ -3715,7 +3729,10 @@ fn walk_document(mut doc: Draft, visit: scoped fn(Bytes, Event, Span)) -> Result
         if kind == 1 && doc.p.blocks[id].a == doc.p.blocks[id].b && id != 0 {
             continue
         }
-        close_blocks(doc, open, wide(doc.p.blocks[id].parent), content, visit)
+        let parent = wide(doc.p.blocks[id].parent)
+        if open != parent {
+            close_blocks(doc, open, parent, content, visit)
+        }
         open = id
         let inlines = kind == 1 || kind == 2 || kind == 12
         if !inlines {
@@ -3730,51 +3747,73 @@ fn walk_document(mut doc: Draft, visit: scoped fn(Bytes, Event, Span)) -> Result
             }
             if let Some(event) = leaf {
                 visit(doc.p.text, event, block_span(doc, id))
-                open = wide(doc.p.blocks[id].parent)
+                open = parent
             } else {
                 visit(doc.p.text, Start(block_kind(doc, id, content)), block_span(doc, id))
             }
             continue
         }
-        let (lo, hi) = trim_range(doc.p.text, wide(doc.p.blocks[id].a), wide(doc.p.blocks[id].b))
-        ip.base = lo
-        ip.cell = kind == 12
-        ip.seg_lo = wide(doc.p.blocks[id].seg)
-        ip.seg_hi = wide(doc.p.blocks[id].seg) + wide(doc.p.blocks[id].segs)
+        let a = wide(doc.p.blocks[id].a)
+        let b = wide(doc.p.blocks[id].b)
+        let (lo, hi) = if kind == 12 {
+            // A cell has already been trimmed and ends with a synthetic line feed.
+            (a, b - 1)
+        } else {
+            trim_range(doc.p.text, a, b)
+        }
         let special = next_special(marks, lo, hi)
-        let mut whole = Span(start: 0, end: 0)
+        let seg_lo = wide(doc.p.blocks[id].seg)
+        let seg_hi = seg_lo + wide(doc.p.blocks[id].segs)
+        if special != hi {
+            ip.base = lo
+            ip.cell = kind == 12
+            ip.seg_lo = seg_lo
+            ip.seg_hi = seg_hi
+        }
+        let mut text_start = 0u64
+        let mut text_end = 0u64
         if lo != hi {
-            let s = list.slice(doc.p.text, lo, hi)
-            let near = ip.seg_hi - 1
-            let (first, last) = if ip.seg_lo == near {
-                (near, near)
-            } else {
-                (
-                    seg_of(doc.p.segs, ip.seg_lo, ip.seg_hi, ip.seg_lo, lo),
-                    seg_of(doc.p.segs, ip.seg_lo, ip.seg_hi, near, hi - 1),
-                )
-            }
-            let start = src_start(doc.p.segs[first], lo)
-            let end = src_end(doc.p.segs[last], hi - 1, s[hi - lo - 1])
-            whole = Span(start, end)
-            if special != hi {
-                enter_line(s, doc.p.segs, mut ip, first)
-            }
-            if kind == 1 {
-                doc.p.blocks[id].start = if doc.p.blocks[id].html != 0 {
-                    doc.p.blocks[id].ia
-                } else {
-                    thin(start)
+            let near = seg_hi - 1
+            if seg_lo == near {
+                // A trimmed run in one segment has no indent padding or line ending.
+                text_start = src_start(doc.p.segs[near], lo)
+                text_end = text_start + (hi - lo)
+                if special != hi {
+                    ip.seg = near
+                    ip.line_lo = lo
+                    ip.line_hi = EXTRA
+                    ip.shift = int.wrapping_sub(text_start, lo)
                 }
-                doc.p.blocks[id].end = thin(end)
+            } else {
+                let first = seg_of(doc.p.segs, seg_lo, seg_hi, seg_lo, lo)
+                let last = seg_of(doc.p.segs, seg_lo, seg_hi, near, hi - 1)
+                text_start = src_start(doc.p.segs[first], lo)
+                text_end = src_end(doc.p.segs[last], hi - 1, doc.p.text[hi - 1])
+                if special != hi {
+                    enter_line(list.slice(doc.p.text, lo, hi), doc.p.segs, mut ip, first)
+                }
             }
         }
         // Paragraphs, headings and cells have only inline children.
         // Reuse the opening kind and span to close the block here.
-        let element = block_kind(doc, id, content)
-        let span = block_span(doc, id)
+        let task = doc.p.blocks[id].html != 0 && kind != 12
+        let element = if kind == 1 {
+            Paragraph
+        } else {
+            block_kind(doc, id, content)
+        }
+        let span = if kind == 1 && lo != hi {
+            let start = if task {
+                wide(doc.p.blocks[id].ia)
+            } else {
+                text_start
+            }
+            source_span(doc.nuls, start, text_end)
+        } else {
+            block_span(doc, id)
+        }
         visit(doc.p.text, Start(element), span)
-        if doc.p.blocks[id].html != 0 && kind != 12 {
+        if task {
             let marker = wide(doc.p.blocks[id].ia)
             visit(
                 doc.p.text,
@@ -3797,21 +3836,21 @@ fn walk_document(mut doc: Draft, visit: scoped fn(Bytes, Event, Span)) -> Result
             if known < list.len(ip.extra) {
                 list.append(mut doc.p.text, list.slice(ip.extra, known, list.len(ip.extra)))
             }
-            walk_inlines(doc, mut ip, wide(doc.p.blocks[id].depth) + 1, content, visit)?
+            walk_inlines(doc, mut ip, int.widen(doc.p.blocks[id].depth) + 1, content, visit)?
         } else if lo != hi {
             // A literal run needs neither a delimiter stack nor bracket bookkeeping.
-            if wide(doc.p.blocks[id].depth) + 1 > doc.budget.nesting {
+            if int.widen(doc.p.blocks[id].depth) + 1 > doc.budget.nesting {
                 return Error(Nesting)
             }
             admit(mut doc.budget, 1)?
             visit(
                 doc.p.text,
                 Text(Slice(start: lo, end: hi)),
-                source_span(doc.nuls, whole.start, whole.end),
+                source_span(doc.nuls, text_start, text_end),
             )
         }
         visit(doc.p.text, End(element), span)
-        open = wide(doc.p.blocks[id].parent)
+        open = parent
     }
     close_blocks(doc, open, 0, content, visit)
     visit(doc.p.text, End(Document), block_span(doc, 0))
@@ -3826,7 +3865,9 @@ fn walk_inlines(
     content: u64,
     visit: scoped fn(Bytes, Event, Span),
 ) -> Result[(), ParseLimit] {
-    list.clear(mut ip.path)
+    // Once delimiters are resolved, open containers can reuse their previous-sibling
+    // links as the path back to the enclosing container.
+    let mut outer = 0u32
     let mut cur = wide(ip.nodes[0].next)
     let mut depth = top
     while cur != 0 {
@@ -3837,10 +3878,10 @@ fn walk_inlines(
         let kind = ip.nodes[id].kind
         let start = wide(ip.nodes[id].s)
         let mut end = ip.nodes[id].e
-        let from = fixed(ip.nodes[id].a, content)
-        let mut to = fixed(ip.nodes[id].b, content)
         cur = wide(ip.nodes[id].next)
         if kind == 9 {
+            let from = fixed(ip.nodes[id].a, content)
+            let mut to = fixed(ip.nodes[id].b, content)
             // Text that continues its sibling in both the text and the source is one event.
             while cur != 0
                 && ip.nodes[cur].kind == 9
@@ -3857,19 +3898,28 @@ fn walk_inlines(
             )
         } else {
             let span = source_span(doc.nuls, start, wide(end))
-            let slice = Slice(start: from, end: to)
             match kind {
                 10 => visit(doc.p.text, SoftBreak, span),
                 11 => visit(doc.p.text, HardBreak, span),
-                12 => visit(doc.p.text, Code(slice), span),
-                13 => visit(doc.p.text, HtmlInline(slice), span),
-                20 => visit(doc.p.text, FootnoteReference(slice), span),
+                12 | 13 | 20 => {
+                    let slice = Slice(
+                        start: fixed(ip.nodes[id].a, content),
+                        end: fixed(ip.nodes[id].b, content),
+                    )
+                    let event: Event = match kind {
+                        12 => Code(slice),
+                        13 => HtmlInline(slice),
+                        _ => FootnoteReference(slice),
+                    }
+                    visit(doc.p.text, event, span)
+                },
                 _ => {
                     let element = inline_kind(ip, id, doc.nuls, content)
                     visit(doc.p.text, Start(element), span)
                     let first = wide(ip.nodes[id].first)
                     if first != 0 {
-                        list.push(mut ip.path, id)
+                        ip.nodes[id].prev = outer
+                        outer = thin(id)
                         cur = first
                         depth += 1
                         continue
@@ -3878,8 +3928,9 @@ fn walk_inlines(
                 },
             }
         }
-        while cur == 0 && depth > top {
-            let parent = option.unwrap(list.pop(mut ip.path))
+        while cur == 0 && outer != 0 {
+            let parent = wide(outer)
+            outer = ip.nodes[parent].prev
             visit(
                 doc.p.text,
                 End(inline_kind(ip, parent, doc.nuls, content)),

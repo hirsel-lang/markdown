@@ -1,6 +1,6 @@
 //! The Hirsel side of each case. usage: bench CASE ROUNDS, with CASE.md in the granted directory.
 
-fn report(out: Stdout, name: String, rounds: u64, ns: u64, html: Bytes) -> () waits {
+fn report(out: Stdout, name: String, rounds: u64, ns: u64, html: Bytes) -> () {
     let mut check = 0u64
     for b in html {
         check = int.wrapping_add(int.wrapping_mul(check, 31), int.widen(b))
@@ -12,7 +12,7 @@ fn report(out: Stdout, name: String, rounds: u64, ns: u64, html: Bytes) -> () wa
     ))
 }
 
-pub fn main(d: Dir, argv: Args, out: Stdout, clock: Clock) -> Result[(), String] waits {
+pub fn main(d: Dir, argv: Args, out: Stdout, clock: Clock) -> Result[(), String] {
     let name = string.from(option.unwrap(args.get(argv, 0)))
     let rounds: u64 = result.unwrap(int.parse_uint(option.unwrap(args.get(argv, 1)), 10))
     let mut raw: Bytes = list.new()

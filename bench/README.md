@@ -20,11 +20,14 @@ With the `hirsel-perf` bundle, on an idle Linux machine:
 ./run --measure --workload PATH/bench --rows markdown
 ```
 
-`hirsel/` depends on a published revision of this package, not on the files beside it. To
-measure another one, run `hirsel add "git+https://github.com/hirsel-lang/markdown#REV"` in a
-copy of `hirsel/` outside this repository, with `pinned.lock` renamed to `hirsel.lock`, and copy
-both files back. The lock has another name here because `hirsel/` is not a member of the
-workspace around it, and Hirsel refuses to read such a lock in place.
+`hirsel/` measures a published revision of this package. The runner copies its
+manifest and lock to a standalone directory so it can resolve that revision
+independently of the surrounding workspace.
+
+To measure another revision, copy `hirsel/` outside the repository. Rename
+`pinned.hdata` and `pinned.lock` to `hirsel.hdata` and `hirsel.lock`.
+Run `hirsel add "git+https://github.com/hirsel-lang/markdown#REV"` there,
+then copy both files back under their original names.
 
 # Parity with pulldown-cmark
 

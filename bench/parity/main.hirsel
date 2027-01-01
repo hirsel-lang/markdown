@@ -1,7 +1,7 @@
 //! The Hirsel side of the pulldown-cmark parity oracle and the matched benchmark.
 //! usage: parity MODE LIST [ROUNDS], with the documents that LIST names in the granted directory.
 
-fn say(out: Stdout, line: String) -> () waits {
+fn say(out: Stdout, line: String) -> () {
     result.unwrap(stdout.write(out, line))
 }
 
@@ -339,7 +339,7 @@ fn page(source: String) -> Bytes {
     take html
 }
 
-pub fn main(d: Dir, argv: Args, out: Stdout, clock: Clock) -> Result[(), String] waits {
+pub fn main(d: Dir, argv: Args, out: Stdout, clock: Clock) -> Result[(), String] {
     let mode = string.from(option.unwrap(args.get(argv, 0)))
     let mut raw: Bytes = list.new()
     result.unwrap(std.file.read(d, mut raw, option.unwrap(args.get(argv, 1))))

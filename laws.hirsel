@@ -1472,6 +1472,54 @@ fn l13_gfm_work_is_linear() -> Result[(), ()] {
     Ok(())
 }
 
+/// L14. A blank line separates the items of a loose task list. Nested inline closes
+/// return through both parents. A failed parse must leave the caller's HTML intact.
+@test
+fn l14_loose_tasks_and_inline_limits() -> Result[(), ()] {
+    let source = "- [x] *a **b** c*\n\n- d\n"
+    let html =
+        "<ul>\n<li>\n<p><input disabled=\"\" type=\"checkbox\" checked=\"\"/>\n<em>a <strong>b</strong> c</em></p>\n</li>\n<li>\n<p>d</p>\n</li>\n</ul>\n"
+    if !renders(source, Gfm, html) {
+        fail("task list, sibling paragraph or nested emphasis differs")
+    }
+    // Root, three lines, five blocks, two segments, and eighteen inline work items.
+    let budget = markdown.ParseBudget(source_bytes: 23, work_items: 29, nesting: 7)
+    let tree = result.unwrap(markdown.parse(source, Gfm, budget))
+    if tree.nodes[4].span != markdown.Span(start: 2, end: 5)
+        || tree.nodes[5].span != markdown.Span(start: 6, end: 17)
+        || tree.nodes[7].span != markdown.Span(start: 9, end: 14)
+        || tree.nodes[9].span != markdown.Span(start: 14, end: 16)
+        || tree.nodes[12].span != markdown.Span(start: 21, end: 22) {
+        fail("marker, inline or sibling source spans differ")
+    }
+    let mut out: Bytes = [42]
+    let work = markdown.ParseBudget(source_bytes: 23, work_items: 28, nesting: 7)
+    let depth = markdown.ParseBudget(source_bytes: 23, work_items: 29, nesting: 6)
+    if markdown.html(mut out, source, Gfm, work, Trusted) != Error(WorkItems)
+        || out != [42u8]
+        || markdown.html(mut out, source, Gfm, depth, Trusted) != Error(Nesting)
+        || out != [42u8] {
+        fail("a late work or nesting refusal changed the output")
+    }
+    Ok(())
+}
+
+/// L15. A CRLF and adjacent inline delimiters each occur exactly once across vector
+/// boundaries and in every suffix of a final vector.
+@test
+fn l15_line_and_inline_boundaries() -> Result[(), ()] {
+    for n in 1u64 .. 97 {
+        let mut prefix = string.new()
+        string.push_repeat(mut prefix, "z", n)
+        let source = "\(prefix)\r\n*end*\r\n"
+        let html = "<p>\(prefix)\n<em>end</em></p>\n"
+        if !renders(source, CommonMark, html) || !renders(source, Gfm, html) {
+            fail("a break or emphasis was lost or repeated after \(n) bytes")
+        }
+    }
+    Ok(())
+}
+
 /// L4. Source bytes, work items and nesting each refuse with their own limit.
 @test
 fn l4_limits_refuse() -> Result[(), ()] {

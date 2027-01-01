@@ -18,7 +18,7 @@ fn fill(source: String, vars: Map[String, String]) -> String {
     take rendered
 }
 
-pub fn main(out: Stdout) -> Result[(), Exit] waits {
+pub fn main(out: Stdout) -> Result[(), Exit] {
     let template = "# {{ TITLE }}\n\n- **City:** {{CITY}}\n- **Label:** `{office}`\n"
     // The values are authored alongside the template and may contain Markdown.
     let mut vars: Map[String, String] = map.new()

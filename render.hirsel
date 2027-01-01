@@ -187,8 +187,7 @@ type Page {
     policy: RawHtml,
     // The document is in the `Gfm` dialect, whose writer follows pulldown-cmark's.
     gfm: bool,
-    // Spec 5.3: whether each open list, list item, block quote and footnote is a tight list
-    // or an item of one. A paragraph directly in one that is has no `<p>`.
+    // Items inherit their list's tightness. Block quotes and footnotes mask it.
     tight: List[bool],
     // How many elements are open from the outermost open image, whose descendants are its
     // `alt`. Zero: none.
@@ -457,8 +456,6 @@ fn start_element(mut out: Bytes, mut page: Page, text: Bytes, kind: Kind) {
         },
         // Spec 5.2.
         Item(_) => {
-            let tight = in_tight(page)
-            list.push(mut page.tight, tight)
             if page.gfm {
                 fresh_line(mut out, base)
             }
@@ -592,10 +589,7 @@ fn end_element(mut out: Bytes, mut page: Page, text: Bytes, kind: Kind) {
                 list.append(mut out, string.as_bytes("</ul>\n"))
             }
         },
-        Item(_) => {
-            let _ = list.pop(mut page.tight)
-            list.append(mut out, string.as_bytes("</li>\n"))
-        },
+        Item(_) => list.append(mut out, string.as_bytes("</li>\n")),
         FootnoteDefinition(_) => {
             let _ = list.pop(mut page.tight)
             list.append(mut out, string.as_bytes("</div>\n"))
